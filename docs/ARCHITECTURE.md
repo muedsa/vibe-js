@@ -453,7 +453,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 现状 | 后续替换方式 | 影响范围 |
 |---|---|---|
 | `JSArray` 索引元素使用 `LinkedHashMap<Long, PropertyDescriptor>` | 已实现 packed 连续存储；访问器/非默认标志/超大空洞退回稀疏表 | 仅 JSArray 内部 |
-| `Environment` 使用 Map 链式查找 | 已实现声明式环境绑定槽位表与标识符直接命中缓存；后续可继续做 Parser 预分配槽位 / 扁平化闭包 | 仅 Environment 与 Interpreter 内部 |
+| `Environment` 使用 Map 链式查找 | 已实现声明式环境绑定槽位表与标识符读取/简单赋值直接命中缓存；后续可继续做 Parser 预分配槽位 / 扁平化闭包 | 仅 Environment 与 Interpreter 内部 |
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
 | `JSNumber` 包装对象分配 | 已实现特殊值（±0/NaN/±Infinity）与 [-128, 1024] 小整数缓存；解释器字面量/算术/自增/长度路径复用实例 | 值模型与 Interpreter 热路径 |
@@ -523,7 +523,29 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
 ```
 
-2026-12-02 packed 数组落地后复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）：
+2026-12-02 最终安静复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；关闭多余应用与 Gradle/Kotlin daemon，使用 `--no-daemon`；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）。本表作为后续复测基准：
+
+| 场景 | 本次 |
+|---|---:|
+| `arithmeticLoop` | 219.0 ms/op |
+| `arrayReadLoop` | 248.7 ms/op |
+| `arrayWriteLoop` | 207.0 ms/op |
+| `functionCallLoop` | 394.0 ms/op |
+| `localArithmeticLoop` | 127.6 ms/op |
+| `localArrayReadLoop` | 145.6 ms/op |
+| `localReadLoop` | 189.4 ms/op |
+| `objectPropertyReadLoop` | 229.7 ms/op |
+| `objectPropertyWriteLoop` | 230.9 ms/op |
+| `recursionFib`（`fib(20)`） | 37.7 ms/op |
+
+局部变量槽位读写快路径相对同一实现的槽位化前基线：
+
+| 场景 | 槽位化前 | 槽位化后 | 变化 |
+|---|---:|---:|---:|
+| `localArithmeticLoop` | 149.7 ms/op | 127.6 ms/op | −14.8% |
+| `localArrayReadLoop` | 177.9 ms/op | 145.6 ms/op | −18.2% |
+
+早先 packed 数组阶段的历史记录（当时背景负载与本次不同，只作纵向参考）：
 
 | 场景 | packed 前 | packed 后 | 变化 |
 |---|---:|---:|---:|
@@ -535,14 +557,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
 | `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-槽位缓存落地后，再补跑函数内局部变量的两项负载（同一环境与配置）：
-
-| 场景 | 槽位化前 | 槽位化后 | 变化 |
-|---|---:|---:|---:|
-| `localArithmeticLoop` | 149.7 ms/op | 146.4 ms/op | −2.2% |
-| `localArrayReadLoop` | 177.9 ms/op | 166.7 ms/op | −6.3% |
-
-数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符直接命中缓存；当前仍是运行时槽位缓存，Parser 预分配槽位和扁平闭包可作为下一步。对象属性与函数调用没有专门快路径，变化主要处于测量噪声范围；`fib` 的差异也受 JIT 和机器负载影响。所有数值只用于纵向对比，复测应使用同一命令和同一环境，并保留 JMH 误差区间。
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；当前仍是运行时槽位缓存，Parser 预分配槽位和扁平闭包可作为下一步。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。
 
 ## 10. 阶段状态
 

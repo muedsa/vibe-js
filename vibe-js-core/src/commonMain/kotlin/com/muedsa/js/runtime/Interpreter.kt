@@ -6446,7 +6446,9 @@ class Interpreter(
         return when (val target = expression.target) {
             is Identifier -> {
                 // 先解析 Reference 的基环境，避免 RHS/访问器删除绑定后写错位置
-                val owner = findBindingOwner(target.name)
+                val cached = if (operator == "=") cachedBinding(target) else null
+                val owner = if (cached == null) findBindingOwner(target.name) else null
+                if (owner is DeclarativeEnvironment) cacheBinding(target, owner)
                 when {
                     operator == "=" -> {
                         // 括号包裹的标识符目标不是语法上的 IdentifierRef，不推断函数名
@@ -6455,7 +6457,16 @@ class Interpreter(
                         } else {
                             evaluateNamed(expression.value, target.name)
                         }
-                        writeIdentifierReference(owner, target.name, value)
+                        if (cached != null && writeCachedBinding(target, cached, value)) {
+                            return value
+                        }
+                        // 未命中缓存时保留 RHS 前解析到的 owner；只有缓存失效才重新解析。
+                        val fallbackOwner = if (cached != null) {
+                            findBindingOwner(target.name)
+                        } else {
+                            owner
+                        }
+                        writeIdentifierReference(fallbackOwner, target.name, value)
                         value
                     }
 
@@ -8064,8 +8075,66 @@ class Interpreter(
             ?: throw referenceError("${expression.name} is not defined")
     }
 
+    private class CachedBindingRef(
+        val owner: DeclarativeEnvironment,
+        val binding: Binding,
+        val ownerVersion: Int,
+        val lexicalVersion: Int,
+    )
+
+    private fun cachedBinding(expression: Identifier): CachedBindingRef? {
+        val lexical = currentFrame.lexicalEnv
+        if (expression.cachedLexicalEnv !== lexical || lexical !is DeclarativeEnvironment) return null
+        if (expression.cachedLexicalVersion != lexical.version) return null
+        val owner = expression.cachedOwnerEnv as? DeclarativeEnvironment ?: return null
+        if (expression.cachedOwnerVersion != owner.version) return null
+        val binding = expression.cachedBinding as? Binding ?: return null
+        return CachedBindingRef(owner, binding, owner.version, lexical.version)
+    }
+
+    private fun cacheBinding(expression: Identifier, owner: DeclarativeEnvironment) {
+        val lexical = currentFrame.lexicalEnv as? DeclarativeEnvironment ?: return
+        // 中间存在 with 对象环境时不能缓存：对象属性可能在下一次执行前出现并遮蔽绑定。
+        var current: Environment? = lexical
+        while (current != null && current !== owner) {
+            if (current !is DeclarativeEnvironment) return
+            current = current.parent
+        }
+        if (current !== owner) return
+        val binding = owner.ownBinding(expression.name) ?: return
+        expression.cachedLexicalEnv = lexical
+        expression.cachedLexicalVersion = lexical.version
+        expression.cachedOwnerEnv = owner
+        expression.cachedOwnerVersion = owner.version
+        expression.cachedBinding = binding
+    }
+
+    private fun writeCachedBinding(expression: Identifier, reference: CachedBindingRef, value: JSValue): Boolean {
+        val lexical = currentFrame.lexicalEnv as? DeclarativeEnvironment ?: return false
+        if (reference.owner.version != reference.ownerVersion ||
+            lexical.version != reference.lexicalVersion
+        ) {
+            expression.cachedLexicalEnv = null
+            expression.cachedBinding = null
+            return false
+        }
+        val binding = reference.binding
+        if (!binding.initialized) {
+            throw referenceError("Cannot access '${expression.name}' before initialization")
+        }
+        if (!binding.mutable) {
+            if (binding.strict || currentFrame.strict) {
+                throw typeError("Assignment to constant variable.")
+            }
+            return true
+        }
+        binding.value = value
+        return true
+    }
+
     /** 读取标识符 Reference；不存在时抛 ReferenceError。 */
-    private suspend fun readIdentifierReference(owner: Environment?, name: String): JSValue {        val value = when (owner) {
+    private suspend fun readIdentifierReference(owner: Environment?, name: String): JSValue {
+        val value = when (owner) {
             is ObjectEnvironment -> {
                 val key = PropertyKey.Str(name)
                 // GetBindingValue：HasBinding 之后绑定可能被删除

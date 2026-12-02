@@ -109,6 +109,33 @@ class ScopeSlotRegressionTest {
     }
 
     @Test
+    fun `with 对象后续新增属性时不被槽位缓存绕过`() = runTest {
+        val result = script(
+            """
+            var value = 1;
+            var scope = {};
+            function readValue() {
+              with (scope) {
+                return value;
+              }
+            }
+            function writeValue() {
+              with (scope) {
+                value = 2;
+              }
+            }
+            readValue();
+            writeValue();
+            scope.value = 10;
+            readValue();
+            writeValue();
+            value + ":" + scope.value;
+            """.trimIndent(),
+        )
+        assertEquals("2:2", text(result))
+    }
+
+    @Test
     fun `eval 修改已有 var 绑定后可被再次读取`() = runTest {
         val result = script(
             """
