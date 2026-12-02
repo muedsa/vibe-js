@@ -522,19 +522,19 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
 ```
 
-2026-12-02 一轮观测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）：
+2026-12-02 安静环境复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代；取连续复测中最新一轮）：
 
 | 场景 | 平均耗时 |
 |---|---:|
-| `arithmeticLoop` | 248.8 ms/op |
-| `arrayReadLoop` | 352.8 ms/op |
-| `arrayWriteLoop` | 338.0 ms/op |
-| `functionCallLoop` | 450.3 ms/op |
-| `objectPropertyReadLoop` | 253.5 ms/op |
-| `objectPropertyWriteLoop` | 230.8 ms/op |
-| `recursionFib`（`fib(20)`） | 40.5 ms/op |
+| `arithmeticLoop` | 212.1 ms/op |
+| `arrayReadLoop` | 311.1 ms/op |
+| `arrayWriteLoop` | 314.4 ms/op |
+| `functionCallLoop` | 378.7 ms/op |
+| `objectPropertyReadLoop` | 227.9 ms/op |
+| `objectPropertyWriteLoop` | 255.7 ms/op |
+| `recursionFib`（`fib(20)`） | 43.1 ms/op |
 
-这些数值只用于纵向对比；首次迭代的 JIT 预热、GC 和机器负载会带来明显波动，报告里保留了 JMH 的误差区间。数组与对象场景已能区分“循环执行”与“属性/索引访问”成本，后续优化时应以同一命令复测，并同时观察 `jsNodeTest` / `wasmJsNodeTest` 语义是否保持。
+连续两轮安静复测的波动范围约为：算术 212–217、数组读 311–326、数组写 314–340、函数调用 378–379、对象读 223–228、对象写 237–256、`fib(20)` 38–43 ms/op。对象写和 `fib` 的 JMH 误差较大，报告里保留了完整误差区间；这些数值只用于纵向对比，不应把单轮绝对差值当成稳定回归。
 
 ## 10. 阶段状态
 
