@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
  * 因此不把词法/语法分析成本混入计算吞吐。数组和对象在 setup 阶段一次性创建，
  * 循环体只测量属性读取、数组索引、函数调用和递归本身。
  *
+ * 同时提供顶层脚本与函数内局部变量两组算术/数组负载，用于观察槽位化前后差异。
  * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
  * 解释器固定开销，也不会让单个 benchmark 过长。
  */
@@ -44,7 +45,10 @@ open class ComputeBenchmark {
 
     private lateinit var engine: Engine
     private lateinit var arithmetic: Program
+    private lateinit var localArithmetic: Program
+    private lateinit var localReads: Program
     private lateinit var arrayRead: Program
+    private lateinit var localArrayRead: Program
     private lateinit var arrayWrite: Program
     private lateinit var objectRead: Program
     private lateinit var objectWrite: Program
@@ -102,6 +106,44 @@ open class ComputeBenchmark {
             sum;
             """.trimIndent(),
         )
+        localArithmetic = engine.parse(
+            """
+            (function () {
+              var sum = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                sum = sum + index;
+              }
+              return sum;
+            })();
+            """.trimIndent(),
+        )
+        localReads = engine.parse(
+            """
+            (function () {
+              var a = 1;
+              var b = 2;
+              var c = 3;
+              var d = 4;
+              var sum = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                sum = sum + a + b + c + d;
+              }
+              return sum;
+            })();
+            """.trimIndent(),
+        )
+        localArrayRead = engine.parse(
+            """
+            (function () {
+              var values = benchArray;
+              var sum = 0;
+              for (var index = 0; index < values.length; index++) {
+                sum = sum + values[index];
+              }
+              return sum;
+            })();
+            """.trimIndent(),
+        )
         arrayWrite = engine.parse(
             """
             for (var index = 0; index < $ITERATIONS; index++) {
@@ -151,7 +193,16 @@ open class ComputeBenchmark {
     open fun arithmeticLoop(): Double = run(arithmetic)
 
     @Benchmark
+    open fun localArithmeticLoop(): Double = run(localArithmetic)
+
+    @Benchmark
+    open fun localReadLoop(): Double = run(localReads)
+
+    @Benchmark
     open fun arrayReadLoop(): Double = run(arrayRead)
+
+    @Benchmark
+    open fun localArrayReadLoop(): Double = run(localArrayRead)
 
     @Benchmark
     open fun arrayWriteLoop(): Double = run(arrayWrite)

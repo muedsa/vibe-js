@@ -4710,8 +4710,7 @@ class Interpreter(
     private suspend fun evaluateInternal(expression: Expression, tail: Boolean): JSValue {
         checkExecution()
         return when (expression) {
-            is Identifier -> currentFrame.lexicalEnv.getBinding(expression.name)
-                ?: throw referenceError("${expression.name} is not defined")
+            is Identifier -> readIdentifierValue(expression)
 
             is NumberLiteral -> JSNumber.of(expression.value)
             is BigIntLiteral -> JSBigInt.parseLiteral(expression.raw)
@@ -7991,9 +7990,82 @@ class Interpreter(
         return null
     }
 
+    /**
+     * 读取表达式中的标识符；命中槽位缓存时绕过环境 Map 查找。
+     *
+     * 缓存只记录声明式环境深度与槽位名，命中后仍校验槽位名；遇到 with/global
+     * 对象环境或槽位失效时回退到通用 getBinding。
+     */
+    private suspend fun readIdentifierValue(expression: Identifier): JSValue {
+        val lexical = currentFrame.lexicalEnv
+        val cachedLexical = expression.cachedLexicalEnv
+        if (cachedLexical === lexical && lexical is DeclarativeEnvironment &&
+            expression.cachedLexicalVersion == lexical.version
+        ) {
+            val owner = expression.cachedOwnerEnv as? DeclarativeEnvironment
+            val binding = expression.cachedBinding as? Binding
+            if (owner != null && binding != null &&
+                expression.cachedOwnerVersion == owner.version
+            ) {
+                if (!binding.initialized) {
+                    throw referenceError("Cannot access '${expression.name}' before initialization")
+                }
+                return binding.value
+            }
+        }
+
+        if (expression.slotDepth >= 0 && expression.slotIndex >= 0) {
+            var current: Environment? = lexical
+            var depth = 0
+            while (depth < expression.slotDepth && current != null) {
+                current = current.parent
+                depth++
+            }
+            if (current is DeclarativeEnvironment) {
+                val binding = current.bindingAtSlot(expression.slotIndex, expression.name)
+                if (binding != null) {
+                    if (!binding.initialized) {
+                        throw referenceError("Cannot access '${expression.name}' before initialization")
+                    }
+                    return binding.value
+                }
+            }
+            expression.slotDepth = -1
+            expression.slotIndex = -1
+        }
+
+        var current: Environment? = lexical
+        var depth = 0
+        while (current is DeclarativeEnvironment) {
+            val binding = current.ownBinding(expression.name)
+            if (binding != null) {
+                val slot = current.slotIndex(expression.name)
+                if (slot != null) {
+                    expression.slotDepth = depth
+                    expression.slotIndex = slot
+                    if (lexical is DeclarativeEnvironment) {
+                        expression.cachedLexicalEnv = lexical
+                        expression.cachedLexicalVersion = lexical.version
+                        expression.cachedOwnerEnv = current
+                        expression.cachedOwnerVersion = current.version
+                        expression.cachedBinding = binding
+                    }
+                    if (!binding.initialized) {
+                        throw referenceError("Cannot access '${expression.name}' before initialization")
+                    }
+                    return binding.value
+                }
+                break
+            }
+            current = current.parent
+            depth++
+        }
+        return lexical.getBinding(expression.name)
+            ?: throw referenceError("${expression.name} is not defined")
+    }
+
     /** 读取标识符 Reference；不存在时抛 ReferenceError。 */
-    private suspend fun readIdentifierReference(owner: Environment?, name: String): JSValue {
-        val value = when (owner) {
+    private suspend fun readIdentifierReference(owner: Environment?, name: String): JSValue {        val value = when (owner) {
             is ObjectEnvironment -> {
                 val key = PropertyKey.Str(name)
                 // GetBindingValue：HasBinding 之后绑定可能被删除

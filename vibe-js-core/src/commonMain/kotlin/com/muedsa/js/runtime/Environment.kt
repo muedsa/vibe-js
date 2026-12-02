@@ -39,8 +39,8 @@ class Binding(
  * - [DeclarativeEnvironment]：普通的词法作用域 / 函数作用域，绑定存放在 Map 中；
  * - [ObjectEnvironment]：把变量绑定映射到对象属性上（用于全局对象）。
  *
- * 后续性能优化可以把 DeclarativeEnvironment 的 Map 查找替换为槽位索引，
- * 外部调用方（Interpreter）只依赖这里的接口，不需要改语义。
+ * DeclarativeEnvironment 已维护稳定槽位表；解释器标识符快路径可直接命中绑定，
+ * 名字 Map 继续服务声明、删除、eval 与对象环境等动态路径。
  */
 sealed class Environment(val parent: Environment?) {
 
@@ -110,6 +110,52 @@ open class DeclarativeEnvironment(
 
     private val bindings: MutableMap<String, Binding> = LinkedHashMap()
 
+    /**
+     * 绑定的稳定槽位表，供解释器按 (environment depth, slot) 直接访问。
+     *
+     * name -> slot 映射只在声明/删除时更新；槽位下标一旦分配就不复用给其它名字，
+     * 因此标识符缓存可以通过名字校验安全失效。
+     */
+    private val slotNames = ArrayList<String>()
+    private val slotBindings = ArrayList<Binding?>()
+    private val slotByName = HashMap<String, Int>()
+
+    /** 绑定结构版本；新增/删除/替换绑定时递增，供标识符缓存失效。 */
+    internal var version: Int = 0
+        private set
+
+    private fun putBinding(name: String, binding: Binding): Binding {
+        bindings[name] = binding
+        val existing = slotByName[name]
+        if (existing == null) {
+            val slot = slotBindings.size
+            slotByName[name] = slot
+            slotNames.add(name)
+            slotBindings.add(binding)
+        } else {
+            slotBindings[existing] = binding
+        }
+        version++
+        return binding
+    }
+
+    internal fun ownBinding(name: String): Binding? = bindings[name]
+
+    internal fun slotIndex(name: String): Int? = slotByName[name]
+
+    internal fun bindingAtSlot(slot: Int, name: String): Binding? {
+        if (slot < 0 || slot >= slotBindings.size) return null
+        if (slotNames[slot] != name) return null
+        return slotBindings[slot]
+    }
+
+    private fun removeBinding(name: String) {
+        bindings.remove(name)
+        val slot = slotByName[name] ?: return
+        slotBindings[slot] = null
+        version++
+    }
+
     override suspend fun hasBinding(name: String): Boolean =
         bindings.containsKey(name) || super.hasBinding(name)
 
@@ -148,7 +194,7 @@ open class DeclarativeEnvironment(
     override fun createVarBinding(name: String, value: JSValue) {
         val existing = bindings[name]
         if (existing == null) {
-            bindings[name] = Binding(value, mutable = true)
+            putBinding(name, Binding(value, mutable = true))
         } else if (existing.mutable) {
             existing.initialized = true
             existing.value = value
@@ -157,7 +203,7 @@ open class DeclarativeEnvironment(
 
     override fun ensureVarBinding(name: String) {
         if (!bindings.containsKey(name)) {
-            bindings[name] = Binding(JSUndefined, mutable = true)
+            putBinding(name, Binding(JSUndefined, mutable = true))
         }
     }
 
@@ -165,7 +211,7 @@ open class DeclarativeEnvironment(
     fun createDeletableVarBinding(name: String, value: JSValue) {
         val existing = bindings[name]
         if (existing == null) {
-            bindings[name] = Binding(value, mutable = true, deletable = true)
+            putBinding(name, Binding(value, mutable = true, deletable = true))
         } else if (existing.mutable) {
             existing.value = value
         }
@@ -174,7 +220,7 @@ open class DeclarativeEnvironment(
     /** 确保可删除 var 绑定存在（初始化为 undefined），不覆盖已有绑定。 */
     fun ensureDeletableVarBinding(name: String) {
         if (!bindings.containsKey(name)) {
-            bindings[name] = Binding(JSUndefined, mutable = true, deletable = true)
+            putBinding(name, Binding(JSUndefined, mutable = true, deletable = true))
         }
     }
 
@@ -183,7 +229,7 @@ open class DeclarativeEnvironment(
         val binding = bindings[name]
         if (binding == null) return parent?.deleteBinding(name) ?: false
         if (!binding.deletable) return false
-        bindings.remove(name)
+        removeBinding(name)
         return true
     }
 
@@ -191,14 +237,14 @@ open class DeclarativeEnvironment(
         if (bindings.containsKey(name)) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
-        bindings[name] = Binding(value, mutable = true, lexical = true)
+        putBinding(name, Binding(value, mutable = true, lexical = true))
     }
 
     override fun createConstBinding(name: String, value: JSValue) {
         if (bindings.containsKey(name)) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
-        bindings[name] = Binding(value, mutable = false, lexical = true, strict = true)
+        putBinding(name, Binding(value, mutable = false, lexical = true, strict = true))
     }
 
     /** 具名函数表达式的名字绑定：非严格不可变绑定（规范 CreateImmutableBinding(name, false)）。 */
@@ -206,13 +252,13 @@ open class DeclarativeEnvironment(
         if (bindings.containsKey(name)) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
-        bindings[name] = Binding(value, mutable = false)
+        putBinding(name, Binding(value, mutable = false))
     }
 
     /** 创建未初始化的 let 绑定，用于 TDZ 期间的访问检查。 */
     fun declareUninitialized(name: String) {
         if (!bindings.containsKey(name)) {
-            bindings[name] = Binding(JSUndefined, mutable = true, initialized = false)
+            putBinding(name, Binding(JSUndefined, mutable = true, initialized = false))
         }
     }
 
@@ -225,12 +271,15 @@ open class DeclarativeEnvironment(
         if (bindings.containsKey(name)) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
-        bindings[name] = Binding(
-            JSUndefined,
-            mutable = mutable,
-            initialized = false,
-            lexical = true,
-            strict = !mutable,
+        putBinding(
+            name,
+            Binding(
+                JSUndefined,
+                mutable = mutable,
+                initialized = false,
+                lexical = true,
+                strict = !mutable,
+            ),
         )
     }
 
@@ -272,7 +321,7 @@ open class DeclarativeEnvironment(
             binding.value = value
             binding.initialized = true
         } else {
-            bindings[name] = Binding(value, mutable = true, lexical = true)
+            putBinding(name, Binding(value, mutable = true, lexical = true))
         }
     }
 

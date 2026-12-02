@@ -6,7 +6,23 @@ import com.muedsa.js.lexer.SourceRange
 class Identifier(
     val name: String,
     override val range: SourceRange,
-) : Expression()
+) : Expression() {
+
+    /**
+     * 解释器解析缓存：相对当前词法环境的父级层数与声明式环境槽位。
+     *
+     * -1 表示尚未解析或已失效；每次命中都会校验槽位名，删除/重建绑定后会回退重解析。
+     */
+    internal var slotDepth: Int = -1
+    internal var slotIndex: Int = -1
+
+    /** 词法环境直接命中缓存；类型由解释器校验，避免 AST 依赖 runtime 类型。 */
+    internal var cachedLexicalEnv: Any? = null
+    internal var cachedOwnerEnv: Any? = null
+    internal var cachedBinding: Any? = null
+    internal var cachedLexicalVersion: Int = -1
+    internal var cachedOwnerVersion: Int = -1
+}
 
 /** 数字字面量。 */
 class NumberLiteral(

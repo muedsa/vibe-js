@@ -453,7 +453,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 现状 | 后续替换方式 | 影响范围 |
 |---|---|---|
 | `JSArray` 索引元素使用 `LinkedHashMap<Long, PropertyDescriptor>` | 已实现 packed 连续存储；访问器/非默认标志/超大空洞退回稀疏表 | 仅 JSArray 内部 |
-| `Environment` 使用 Map 链式查找 | 预解析变量为槽位索引 / 扁平化闭包 | 仅 Environment 与 Interpreter 内部 |
+| `Environment` 使用 Map 链式查找 | 已实现声明式环境绑定槽位表与标识符直接命中缓存；后续可继续做 Parser 预分配槽位 / 扁平化闭包 | 仅 Environment 与 Interpreter 内部 |
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
 | `JSNumber` 包装对象分配 | 已实现特殊值（±0/NaN/±Infinity）与 [-128, 1024] 小整数缓存；解释器字面量/算术/自增/长度路径复用实例 | 值模型与 Interpreter 热路径 |
@@ -517,7 +517,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 ### 9.2 计算型负载基准
 
-`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用和递归，每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
+`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
 
 ```powershell
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
@@ -535,7 +535,14 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
 | `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。对象属性与函数调用没有专门的快路径，变化主要处于测量噪声范围；`fib` 的差异也受 JIT 和机器负载影响。所有数值只用于纵向对比，复测应使用同一命令和同一环境，并保留 JMH 误差区间。
+槽位缓存落地后，再补跑函数内局部变量的两项负载（同一环境与配置）：
+
+| 场景 | 槽位化前 | 槽位化后 | 变化 |
+|---|---:|---:|---:|
+| `localArithmeticLoop` | 149.7 ms/op | 146.4 ms/op | −2.2% |
+| `localArrayReadLoop` | 177.9 ms/op | 166.7 ms/op | −6.3% |
+
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符直接命中缓存；当前仍是运行时槽位缓存，Parser 预分配槽位和扁平闭包可作为下一步。对象属性与函数调用没有专门快路径，变化主要处于测量噪声范围；`fib` 的差异也受 JIT 和机器负载影响。所有数值只用于纵向对比，复测应使用同一命令和同一环境，并保留 JMH 误差区间。
 
 ## 10. 阶段状态
 
