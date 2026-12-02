@@ -4,7 +4,8 @@ package com.muedsa.js.runtime.value
  * JavaScript 数组（数组异质对象）。
  *
  * 存储模型：
- * - 数组索引属性（0..2^32-2）以稀疏描述符表保存，长度可达 2^32-1 而不分配连续内存；
+ * - 密集数组使用连续列表 packedElements 保存；访问器、非默认属性标志或超大空洞
+ *   会退回稀疏描述符表，长度始终可达 2^32-1 而不分配连续内存；
  * - 其余属性（包括 "4294967295" 这类非索引数字键）沿用 [JSObject] 的属性表；
  * - length 是内部状态，按 ES5 15.4.5.1 的规则维护可写性与收缩行为。
  *
@@ -21,13 +22,40 @@ open class JSArray(
 
         /** 数组索引的最大值：2^32 - 2。 */
         const val MAX_INDEX: Long = 4294967294L
+
+        /** 连续存储的上限；超过后退回稀疏描述符表。 */
+        private const val MAX_PACKED_SIZE = 1_000_000
+
+        /** 允许一次补齐的空洞上限，避免 `arr[999999]=x` 之类悄悄分配巨大数组。 */
+        private const val MAX_PACKED_GAP = 1_000_000
     }
 
-    /** 数组索引属性（稀疏，按插入顺序保存）。 */
+    /** 数组索引属性（稀疏，按插入顺序保存）。packed 模式下保持为空。 */
     private val indexedProperties = LinkedHashMap<Long, PropertyDescriptor>()
+
+    /**
+     * 密集元素存储；null 表示空洞，非 null 表示默认可写/可枚举/可配置的数据属性。
+     *
+     * 索引大于等于 [packedElements] 长度时表示数组尾部空洞。数组长度与列表长度
+     * 解耦，因此 `new Array(1_000_000)` 不会立即分配一百万条描述符。
+     */
+    private var packedElements: MutableList<JSValue?>? = null
 
     /** 逻辑长度。 */
     private var arrayLength: Long = initialElements.size.toLong()
+
+    /** length 的包装值缓存；数组循环每轮读取 length 时避免重复分配。 */
+    private var cachedLengthValue: JSNumber? = null
+    private var cachedLengthNumber: Long = -1
+
+    /** 当前 length 的 JSNumber；长度变化时重建。 */
+    internal fun lengthValue(): JSNumber {
+        if (cachedLengthNumber != arrayLength || cachedLengthValue == null) {
+            cachedLengthNumber = arrayLength
+            cachedLengthValue = JSNumber.of(arrayLength.toDouble())
+        }
+        return cachedLengthValue!!
+    }
 
     /** length 的 [[Writable]]。 */
     private var lengthWritable: Boolean = true
@@ -44,9 +72,15 @@ open class JSArray(
     val isLengthWritable: Boolean get() = lengthWritable
 
     init {
-        initialElements.forEachIndexed { index, value ->
-            if (value != null) {
-                indexedProperties[index.toLong()] = PropertyDescriptor.data(value)
+        if (initialElements.size <= MAX_PACKED_SIZE) {
+            packedElements = ArrayList<JSValue?>(initialElements.size).apply {
+                addAll(initialElements)
+            }
+        } else {
+            initialElements.forEachIndexed { index, value ->
+                if (value != null) {
+                    indexedProperties[index.toLong()] = PropertyDescriptor.data(value)
+                }
             }
         }
     }
@@ -59,6 +93,11 @@ open class JSArray(
 
     /** 读取索引位置的数据值；不存在、空洞或访问器属性返回 null。 */
     fun getElement(index: Long): JSValue? {
+        val packed = packedElements
+        if (packed != null) {
+            if (index < 0 || index >= packed.size.toLong()) return null
+            return packed[index.toInt()]
+        }
         val descriptor = indexedProperties[index] ?: return null
         return if (descriptor.isData) descriptor.value else null
     }
@@ -67,7 +106,13 @@ open class JSArray(
     fun getElement(index: Int): JSValue? = getElement(index.toLong())
 
     /** 判断索引位置是否存在属性（包括访问器属性）。 */
-    fun hasElement(index: Long): Boolean = indexedProperties.containsKey(index)
+    fun hasElement(index: Long): Boolean {
+        val packed = packedElements
+        if (packed != null) {
+            return index >= 0 && index < packed.size.toLong() && packed[index.toInt()] != null
+        }
+        return indexedProperties.containsKey(index)
+    }
 
     /** [hasElement] 的 Int 重载。 */
     fun hasElement(index: Int): Boolean = hasElement(index.toLong())
@@ -79,6 +124,109 @@ open class JSArray(
      */
     fun setElement(index: Long, value: JSValue): Boolean {
         if (index < 0 || index > MAX_INDEX) return false
+        val packed = packedElements
+        if (packed != null && canUsePacked(index)) {
+            val cursor = index.toInt()
+            val existing = if (cursor < packed.size) packed[cursor] else null
+            if (existing != null) {
+                if (frozen) return false
+                packed[cursor] = value
+                return true
+            }
+            if (!isExtensible()) return false
+            if (index >= arrayLength) {
+                if (!lengthWritable) return false
+                arrayLength = index + 1
+            }
+            ensurePackedCapacity(packed, cursor)
+            packed[cursor] = value
+            return true
+        }
+        if (packed != null) ensureSparse()
+        return setElementSparse(index, value)
+    }
+
+    /** [setElement] 的 Int 重载。 */
+    fun setElement(index: Int, value: JSValue): Boolean = setElement(index.toLong(), value)
+
+    /**
+     * 供解释器使用的同步数据读写快路径。
+     *
+     * 返回 null 表示索引不存在、是空洞或访问器，调用方必须走通用属性路径。
+     */
+    internal fun tryGetOwnDataElement(index: Long): JSValue? {
+        val packed = packedElements
+        if (packed != null) {
+            if (index < 0 || index >= packed.size.toLong()) return null
+            return packed[index.toInt()]
+        }
+        val descriptor = indexedProperties[index] ?: return null
+        return if (descriptor.isData) descriptor.value else null
+    }
+
+    /**
+     * 尝试直接更新已有数据元素。
+     *
+     * 返回 null 表示没有可更新的自有数据属性（空洞、访问器或不存在），调用方
+     * 需要走通用 [[Set]]；false 表示自有属性存在但不可写。
+     */
+    internal fun trySetOwnDataElement(index: Long, value: JSValue): Boolean? {
+        val packed = packedElements
+        if (packed != null) {
+            if (index < 0 || index >= packed.size.toLong()) return null
+            if (packed[index.toInt()] == null) return null
+            if (frozen) return false
+            packed[index.toInt()] = value
+            return true
+        }
+        val descriptor = indexedProperties[index] ?: return null
+        if (!descriptor.isData) return null
+        if (!descriptor.writable) return false
+        descriptor.value = value
+        return true
+    }
+
+    /** 供解释器把字符串属性键快速分类为数组索引。 */
+    internal fun indexForKey(key: PropertyKey): Long? = arrayIndex(key)
+
+    /** 把计算属性的 Number 直接分类为数组索引，避免先转字符串再解析。 */
+    internal fun indexForNumber(number: Double): Long? {
+        if (number < 0.0 || number > MAX_INDEX.toDouble()) return null
+        if (number != kotlin.math.floor(number)) return null
+        return number.toLong()
+    }
+
+    private fun canUsePacked(index: Long): Boolean {
+        val packed = packedElements ?: return false
+        if (index > MAX_PACKED_SIZE.toLong()) return false
+        if (index < packed.size.toLong()) return true
+        return index - packed.size.toLong() <= MAX_PACKED_GAP.toLong()
+    }
+
+    private fun ensurePackedCapacity(packed: MutableList<JSValue?>, index: Int) {
+        while (packed.size <= index) packed.add(null)
+    }
+
+    /**
+     * 把密集元素展开为描述符表。
+     *
+     * 只在出现访问器、非默认可写性/可配置性或超大空洞时调用；之后保持稀疏。
+     */
+    private fun ensureSparse() {
+        val packed = packedElements ?: return
+        for (index in packed.indices) {
+            val value = packed[index] ?: continue
+            indexedProperties[index.toLong()] = PropertyDescriptor.data(
+                value = value,
+                writable = !frozen,
+                enumerable = true,
+                configurable = !sealed,
+            )
+        }
+        packedElements = null
+    }
+
+    private fun setElementSparse(index: Long, value: JSValue): Boolean {
         val existing = indexedProperties[index]
         if (existing != null) {
             if (existing.isAccessor || !existing.writable) return false
@@ -94,11 +242,13 @@ open class JSArray(
         return true
     }
 
-    /** [setElement] 的 Int 重载。 */
-    fun setElement(index: Int, value: JSValue): Boolean = setElement(index.toLong(), value)
-
     /** 删除索引属性（不考虑可配置性），用于方法内部搬移元素。 */
     fun removeElement(index: Long) {
+        val packed = packedElements
+        if (packed != null) {
+            if (index >= 0 && index < packed.size.toLong()) packed[index.toInt()] = null
+            return
+        }
         indexedProperties.remove(index)
     }
 
@@ -107,14 +257,31 @@ open class JSArray(
 
     /** 清空全部索引属性（长度保持不变）。 */
     fun clearElements() {
+        packedElements?.clear()
         indexedProperties.clear()
     }
 
     /** 已存在索引的快照（升序），用于遍历/排序。 */
-    fun elementIndices(): List<Long> = indexedProperties.keys.sorted()
+    fun elementIndices(): List<Long> {
+        val packed = packedElements
+        if (packed != null) {
+            val result = ArrayList<Long>()
+            for (index in packed.indices) {
+                if (packed[index] != null) result.add(index.toLong())
+            }
+            return result
+        }
+        return indexedProperties.keys.sorted()
+    }
 
     /** 已存在索引的数据值快照（升序，访问器忽略），用于需要密集值的场景。 */
     fun presentValues(): List<JSValue> {
+        val packed = packedElements
+        if (packed != null) {
+            val result = ArrayList<JSValue>(packed.size)
+            for (value in packed) if (value != null) result.add(value)
+            return result
+        }
         val result = ArrayList<JSValue>(indexedProperties.size)
         for (index in elementIndices()) {
             val descriptor = indexedProperties[index] ?: continue
@@ -127,8 +294,15 @@ open class JSArray(
     fun setLength(newLength: Long) {
         if (newLength < 0 || newLength > MAX_LENGTH) return
         if (newLength < arrayLength) {
-            val removedKeys = indexedProperties.keys.filter { it >= newLength }
-            removedKeys.forEach { indexedProperties.remove(it) }
+            val packed = packedElements
+            if (packed != null) {
+                if (newLength < packed.size.toLong()) {
+                    packed.subList(newLength.toInt(), packed.size).clear()
+                }
+            } else {
+                val removedKeys = indexedProperties.keys.filter { it >= newLength }
+                removedKeys.forEach { indexedProperties.remove(it) }
+            }
         }
         arrayLength = newLength
     }
@@ -141,8 +315,8 @@ open class JSArray(
      * @return 是否成功；失败时已按规范回退 length
      */
     fun defineLength(newLength: Long, writable: Boolean): Boolean {
-    // ES5 15.4.5.1：length 不可写时，任何长度变化都必须失败（不只是收缩）
-    if (!lengthWritable && newLength != arrayLength) return false
+        // ES5 15.4.5.1：length 不可写时，任何长度变化都必须失败（不只是收缩）
+        if (!lengthWritable && newLength != arrayLength) return false
         if (newLength == arrayLength) {
             if (!writable) lengthWritable = false
             return true
@@ -154,6 +328,29 @@ open class JSArray(
         }
         // 收缩长度要求 length 当前可写
         if (!lengthWritable) return false
+        val packed = packedElements
+        if (packed != null) {
+            if (sealed) {
+                var failedIndex = -1L
+                for (index in packed.indices.reversed()) {
+                    if (index >= newLength && packed[index] != null) {
+                        failedIndex = index.toLong()
+                        break
+                    }
+                }
+                if (failedIndex >= 0) {
+                    arrayLength = failedIndex + 1
+                    if (!writable) lengthWritable = false
+                    return false
+                }
+            }
+            if (newLength < packed.size.toLong()) {
+                packed.subList(newLength.toInt(), packed.size).clear()
+            }
+            arrayLength = newLength
+            if (!writable) lengthWritable = false
+            return true
+        }
         var failedIndex = -1L
         for (index in indexedProperties.keys.sortedDescending()) {
             if (index < newLength) break
@@ -178,19 +375,34 @@ open class JSArray(
     override fun getOwnProperty(key: PropertyKey): PropertyDescriptor? {
         if (key == PropertyKey.LENGTH) {
             return PropertyDescriptor.data(
-                JSNumber(arrayLength.toDouble()),
+                lengthValue(),
                 writable = lengthWritable,
                 enumerable = false,
                 configurable = false,
             )
         }
         val index = arrayIndex(key) ?: return super.getOwnProperty(key)
+        val packed = packedElements
+        if (packed != null) {
+            if (index < 0 || index >= packed.size.toLong()) return null
+            val value = packed[index.toInt()] ?: return null
+            return PropertyDescriptor.data(
+                value = value,
+                writable = !frozen,
+                enumerable = true,
+                configurable = !sealed,
+            )
+        }
         return indexedProperties[index]?.copy()
     }
 
     override fun hasOwnProperty(key: PropertyKey): Boolean {
         if (key == PropertyKey.LENGTH) return true
         val index = arrayIndex(key) ?: return super.hasOwnProperty(key)
+        val packed = packedElements
+        if (packed != null) {
+            return index >= 0 && index < packed.size.toLong() && packed[index.toInt()] != null
+        }
         return indexedProperties.containsKey(index)
     }
 
@@ -211,15 +423,55 @@ open class JSArray(
         val index = arrayIndex(key) ?: return super.defineOwnProperty(key, descriptor)
         val oldLength = arrayLength
         if (!lengthWritable && index >= oldLength) return false
-        if (!defineIndexProperty(index, descriptor)) return false
+        val packed = packedElements
+        if (packed != null) {
+            val cursor = index.toInt()
+            val existing = if (index < packed.size.toLong()) packed[cursor] else null
+            if (existing != null) {
+                if (!frozen && isPackedCompatibleUpdate(descriptor)) {
+                    packed[cursor] = descriptor.value
+                    return true
+                }
+                // 标志变化、冻结元素或访问器都要回到描述符层完成校验。
+                ensureSparse()
+            } else if (isPackedDefaultCreate(descriptor) && canUsePacked(index)) {
+                if (!isExtensible()) return false
+                if (index >= oldLength) {
+                    if (!lengthWritable) return false
+                    arrayLength = index + 1
+                }
+                ensurePackedCapacity(packed, cursor)
+                packed[cursor] = descriptor.value
+                return true
+            } else {
+                ensureSparse()
+            }
+        }
+        if (!defineIndexPropertySparse(index, descriptor)) return false
         if (index >= oldLength) {
             arrayLength = index + 1
         }
         return true
     }
 
-    /** 索引属性的 OrdinaryDefineOwnProperty（含不可配置属性的不变量）。 */
-    private fun defineIndexProperty(index: Long, descriptor: PropertyDescriptor): Boolean {
+    /** 与 packed 默认标志兼容的完整写入；普通 `arr[i] = v` 的 merged 描述符走这里。 */
+    private fun isPackedCompatibleUpdate(descriptor: PropertyDescriptor): Boolean =
+        descriptor.isData &&
+            descriptor.hasValue &&
+            (!descriptor.hasWritable || descriptor.writable == !frozen) &&
+            (!descriptor.hasEnumerable || descriptor.enumerable) &&
+            (!descriptor.hasConfigurable || descriptor.configurable == !sealed)
+
+    /** 新建默认数据元素：可写、可枚举、可配置。 */
+    private fun isPackedDefaultCreate(descriptor: PropertyDescriptor): Boolean =
+        descriptor.isData &&
+            descriptor.hasValue &&
+            descriptor.hasWritable && descriptor.writable &&
+            descriptor.hasEnumerable && descriptor.enumerable &&
+            descriptor.hasConfigurable && descriptor.configurable
+
+    private fun defineIndexPropertySparse(index: Long, descriptor: PropertyDescriptor): Boolean {
+        if (packedElements != null) ensureSparse()
         val existing = indexedProperties[index]
         if (existing == null) {
             if (!isExtensible()) return false
@@ -303,6 +555,16 @@ open class JSArray(
     override fun deleteOwnProperty(key: PropertyKey): Boolean {
         if (key == PropertyKey.LENGTH) return false
         val index = arrayIndex(key) ?: return super.deleteOwnProperty(key)
+        val packed = packedElements
+        if (packed != null) {
+            if (index < 0 || index >= packed.size.toLong()) return true
+            val cursor = index.toInt()
+            if (packed[cursor] == null) return true
+            // 密封/冻结数组的索引不可配置。
+            if (sealed) return false
+            packed[cursor] = null
+            return true
+        }
         val descriptor = indexedProperties[index] ?: return true
         if (!descriptor.configurable) return false
         indexedProperties.remove(index)
@@ -310,9 +572,16 @@ open class JSArray(
     }
 
     override fun ownPropertyKeys(): List<PropertyKey> {
-        val keys = ArrayList<PropertyKey>(indexedProperties.size + 1)
-        for (index in indexedProperties.keys.sorted()) {
-            keys.add(PropertyKey.Str(index.toString()))
+        val packed = packedElements
+        val keys = ArrayList<PropertyKey>((packed?.size ?: indexedProperties.size) + 1)
+        if (packed != null) {
+            for (index in packed.indices) {
+                if (packed[index] != null) keys.add(PropertyKey.Str(index.toString()))
+            }
+        } else {
+            for (index in indexedProperties.keys.sorted()) {
+                keys.add(PropertyKey.Str(index.toString()))
+            }
         }
         keys.add(PropertyKey.LENGTH)
         for (key in super.ownPropertyKeys()) {
@@ -343,9 +612,11 @@ open class JSArray(
         sealed = true
         lengthWritable = false
         preventExtensions()
-        for (descriptor in indexedProperties.values) {
-            descriptor.writable = false
-            descriptor.configurable = false
+        if (packedElements == null) {
+            for (descriptor in indexedProperties.values) {
+                descriptor.writable = false
+                descriptor.configurable = false
+            }
         }
     }
 
@@ -353,8 +624,10 @@ open class JSArray(
     fun sealArray() {
         sealed = true
         preventExtensions()
-        for (descriptor in indexedProperties.values) {
-            descriptor.configurable = false
+        if (packedElements == null) {
+            for (descriptor in indexedProperties.values) {
+                descriptor.configurable = false
+            }
         }
     }
 

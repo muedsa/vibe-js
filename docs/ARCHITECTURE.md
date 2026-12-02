@@ -452,6 +452,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 | 现状 | 后续替换方式 | 影响范围 |
 |---|---|---|
+| `JSArray` 索引元素使用 `LinkedHashMap<Long, PropertyDescriptor>` | 已实现 packed 连续存储；访问器/非默认标志/超大空洞退回稀疏表 | 仅 JSArray 内部 |
 | `Environment` 使用 Map 链式查找 | 预解析变量为槽位索引 / 扁平化闭包 | 仅 Environment 与 Interpreter 内部 |
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
@@ -522,19 +523,19 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
 ```
 
-2026-12-02 安静环境复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代；取连续复测中最新一轮）：
+2026-12-02 packed 数组落地后复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）：
 
-| 场景 | 平均耗时 |
-|---|---:|
-| `arithmeticLoop` | 212.1 ms/op |
-| `arrayReadLoop` | 311.1 ms/op |
-| `arrayWriteLoop` | 314.4 ms/op |
-| `functionCallLoop` | 378.7 ms/op |
-| `objectPropertyReadLoop` | 227.9 ms/op |
-| `objectPropertyWriteLoop` | 255.7 ms/op |
-| `recursionFib`（`fib(20)`） | 43.1 ms/op |
+| 场景 | packed 前 | packed 后 | 变化 |
+|---|---:|---:|---:|
+| `arithmeticLoop` | 212.1 ms/op | 203.6 ms/op | −4.0% |
+| `arrayReadLoop` | 311.1 ms/op | 234.2 ms/op | −24.7% |
+| `arrayWriteLoop` | 314.4 ms/op | 196.8 ms/op | −37.4% |
+| `functionCallLoop` | 378.7 ms/op | 364.8 ms/op | −3.7% |
+| `objectPropertyReadLoop` | 227.9 ms/op | 218.0 ms/op | −4.3% |
+| `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
+| `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-连续两轮安静复测的波动范围约为：算术 212–217、数组读 311–326、数组写 314–340、函数调用 378–379、对象读 223–228、对象写 237–256、`fib(20)` 38–43 ms/op。对象写和 `fib` 的 JMH 误差较大，报告里保留了完整误差区间；这些数值只用于纵向对比，不应把单轮绝对差值当成稳定回归。
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。对象属性与函数调用没有专门的快路径，变化主要处于测量噪声范围；`fib` 的差异也受 JIT 和机器负载影响。所有数值只用于纵向对比，复测应使用同一命令和同一环境，并保留 JMH 误差区间。
 
 ## 10. 阶段状态
 

@@ -1968,6 +1968,16 @@ class Interpreter(
                     is JSTypedArray.IndexKey.Valid -> return current.getElement(classified.index)
                 }
             }
+            // 密集数组的数据元素快路径：避免为每次 arr[i] 复制描述符。
+            // 命中空洞/访问器时仍回退到通用属性路径，保持原型链与 getter 语义。
+            if (current is JSArray) {
+                if (key == PropertyKey.LENGTH) return current.lengthValue()
+                val index = current.indexForKey(key)
+                if (index != null) {
+                    val value = current.tryGetOwnDataElement(index)
+                    if (value != null) return value
+                }
+            }
             val descriptor = internalGetOwnProperty(current, key)
             if (descriptor != null) {
                 if (descriptor.isAccessor) {
@@ -2057,6 +2067,17 @@ class Interpreter(
                     }
                     // ToNumber 在 [[Set]] 内完成，可能调用 valueOf/toString
                     setTypedArrayElement(objectValue, classified.index, value)
+                    return
+                }
+            }
+        }
+        // 数组自有数据元素直接写入；空洞或访问器继续走通用 [[Set]]。
+        if (objectValue is JSArray) {
+            val index = objectValue.indexForKey(key)
+            if (index != null) {
+                val result = objectValue.trySetOwnDataElement(index, value)
+                if (result != null) {
+                    if (!result && strict) throw typeError("Cannot assign to property '$key'")
                     return
                 }
             }
@@ -4806,12 +4827,28 @@ class Interpreter(
                     )
                 } else {
                     val base = evaluate(expression.obj)
-                    // 计算键：规范先 ToObject(base) 再 ToPropertyKey(key)
+                    // 计算键：规范要求 ToObject(base) 后 ToPropertyKey(key)
                     if (expression.computed && (base is JSNull || base is JSUndefined)) {
                         typeError(
                             "Cannot read properties of " +
                                 if (base is JSNull) "null" else "undefined"
                         )
+                    }
+                    if (!expression.computed && base is JSArray &&
+                        (expression.property as? Identifier)?.name == "length"
+                    ) {
+                        return base.lengthValue()
+                    }
+                    if (expression.computed && base is JSArray) {
+                        val keyValue = evaluate(expression.property)
+                        if (keyValue is JSNumber) {
+                            val index = base.indexForNumber(keyValue.value)
+                            if (index != null) {
+                                val value = base.tryGetOwnDataElement(index)
+                                if (value != null) return value
+                            }
+                        }
+                        return getV(base, toPropertyKey(keyValue))
                     }
                     getV(base, memberKey(expression))
                 }
@@ -6542,6 +6579,19 @@ class Interpreter(
                         val value = evaluate(expression.value)
                         if (base is JSNull || base is JSUndefined) {
                             throw typeError("Cannot set properties of null or undefined")
+                        }
+                        // 数组整数下标的已有数据元素直接写入，避免构造属性键字符串。
+                        if (base is JSArray && reference.keyValue is JSNumber) {
+                            val index = base.indexForNumber(reference.keyValue.value)
+                            if (index != null) {
+                                val result = base.trySetOwnDataElement(index, value)
+                                if (result != null) {
+                                    if (!result && currentFrame.strict) {
+                                        throw typeError("Cannot assign to property '$index'")
+                                    }
+                                    return value
+                                }
+                            }
                         }
                         putV(base, key(), value, currentFrame.strict)
                         value
