@@ -466,7 +466,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 ### 9.1 基准现状（JVM，参考值）
 
-`./gradlew :vibe-js-core:jvmBenchmarkBenchmark` 运行 kotlinx-benchmark（JMH）基准，共八组：引擎生命周期、解析与缓存、解释器吞吐、对象与环境、异步与事件循环、标准库、集合、模块图/求值。
+`./gradlew :vibe-js-core:jvmBenchmarkBenchmark` 运行 kotlinx-benchmark（JMH）基准，共九组：引擎生命周期、解析与缓存、解释器吞吐、对象与环境、异步与事件循环、标准库、集合、模块图/求值、计算型负载。
 
 - 只跑某一组：`-PbenchmarkFilter=<类名>`（例如 `CollectionBenchmark`、`ModuleBenchmark`）；
 - 环境信息：`./gradlew :vibe-js-core:benchmarkEnvironment` 写入 `build/reports/benchmarks/environment.md`（JDK/OS/CPU/内存/GC/Gradle/Kotlin）；
@@ -513,6 +513,28 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 数值仅用于纵向对比：空闲时波动约 ±10%，高负载时显著偏低，应择机复测。`Engine.run` 的小脚本吞吐主要受词法/语法解析限制（算术场景解析约占总成本 60%），重复执行应使用 `Engine.parse` 复用 AST；`arrayLoop` 的解析占比较低，主要受逐条语句执行与 `push` 调用开销影响，是后续优化（槽位化环境、内联缓存）的首要观察点。
 
 `Engine(parseCacheSize = N)` 的重复 `run(source)` 在本次复测中算术约 366,000 ops/s、数组 push 循环约 7,100 ops/s，接近预解析执行；缓存查找与互斥开销使算术略低于纯预解析。
+
+### 9.2 计算型负载基准
+
+`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用和递归，每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
+
+```powershell
+.\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
+```
+
+2026-12-02 一轮观测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）：
+
+| 场景 | 平均耗时 |
+|---|---:|
+| `arithmeticLoop` | 248.8 ms/op |
+| `arrayReadLoop` | 352.8 ms/op |
+| `arrayWriteLoop` | 338.0 ms/op |
+| `functionCallLoop` | 450.3 ms/op |
+| `objectPropertyReadLoop` | 253.5 ms/op |
+| `objectPropertyWriteLoop` | 230.8 ms/op |
+| `recursionFib`（`fib(20)`） | 40.5 ms/op |
+
+这些数值只用于纵向对比；首次迭代的 JIT 预热、GC 和机器负载会带来明显波动，报告里保留了 JMH 的误差区间。数组与对象场景已能区分“循环执行”与“属性/索引访问”成本，后续优化时应以同一命令复测，并同时观察 `jsNodeTest` / `wasmJsNodeTest` 语义是否保持。
 
 ## 10. 阶段状态
 

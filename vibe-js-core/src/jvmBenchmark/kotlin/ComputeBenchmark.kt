@@ -1,0 +1,170 @@
+package benchmark
+
+import com.muedsa.js.ast.Program
+import com.muedsa.js.runtime.Engine
+import com.muedsa.js.runtime.value.JSArray
+import com.muedsa.js.runtime.value.JSNumber
+import com.muedsa.js.runtime.value.JSObject
+import com.muedsa.js.runtime.value.JSValue
+import com.muedsa.js.runtime.value.PropertyKey
+import kotlinx.benchmark.Benchmark
+import kotlinx.benchmark.BenchmarkMode
+import kotlinx.benchmark.BenchmarkTimeUnit
+import kotlinx.benchmark.Measurement
+import kotlinx.benchmark.Mode
+import kotlinx.benchmark.OutputTimeUnit
+import kotlinx.benchmark.Scope
+import kotlinx.benchmark.Setup
+import kotlinx.benchmark.State
+import kotlinx.benchmark.TearDown
+import kotlinx.benchmark.Warmup
+import kotlinx.coroutines.runBlocking
+
+/**
+ * 计算密集型场景基准。
+ *
+ * 每个 benchmark 的一次操作都是一段固定规模的完整脚本，包含解析后的 AST 复用，
+ * 因此不把词法/语法分析成本混入计算吞吐。数组和对象在 setup 阶段一次性创建，
+ * 循环体只测量属性读取、数组索引、函数调用和递归本身。
+ *
+ * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
+ * 解释器固定开销，也不会让单个 benchmark 过长。
+ */
+@State(Scope.Benchmark)
+@Warmup(iterations = 5, time = 500, timeUnit = BenchmarkTimeUnit.MILLISECONDS)
+@Measurement(iterations = 5, time = 2, timeUnit = BenchmarkTimeUnit.SECONDS)
+@OutputTimeUnit(BenchmarkTimeUnit.MILLISECONDS)
+@BenchmarkMode(Mode.AverageTime)
+open class ComputeBenchmark {
+
+    private companion object {
+        const val ITERATIONS = 100_000
+        const val FIB_ARGUMENT = 20
+    }
+
+    private lateinit var engine: Engine
+    private lateinit var arithmetic: Program
+    private lateinit var arrayRead: Program
+    private lateinit var arrayWrite: Program
+    private lateinit var objectRead: Program
+    private lateinit var objectWrite: Program
+    private lateinit var functionCall: Program
+    private lateinit var recursion: Program
+
+    @Setup
+    open fun setUp() {
+        engine = Engine()
+        engine.registry.defineGlobal(
+            name = "benchArray",
+            value = JSArray(
+                initialElements = List(ITERATIONS) { JSNumber(it.toDouble()) },
+                prototype = engine.intrinsics.arrayPrototype,
+            ),
+        )
+        val objectValue = JSObject(prototype = engine.intrinsics.objectPrototype)
+        objectValue.defineDataProperty(
+            key = PropertyKey.Str("x"),
+            value = JSNumber(1.0),
+            writable = true,
+            enumerable = true,
+            configurable = true,
+        )
+        engine.registry.defineGlobal("benchObject", objectValue)
+
+        runBlocking {
+            engine.run(
+                """
+                function benchAdd(left, right) {
+                  return left + right;
+                }
+                function benchFib(n) {
+                  return n < 2 ? n : benchFib(n - 1) + benchFib(n - 2);
+                }
+                """.trimIndent(),
+            )
+        }
+
+        arithmetic = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = sum + index;
+            }
+            sum;
+            """.trimIndent(),
+        )
+        arrayRead = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < benchArray.length; index++) {
+              sum = sum + benchArray[index];
+            }
+            sum;
+            """.trimIndent(),
+        )
+        arrayWrite = engine.parse(
+            """
+            for (var index = 0; index < $ITERATIONS; index++) {
+              benchArray[index] = index;
+            }
+            benchArray[99999];
+            """.trimIndent(),
+        )
+        objectRead = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = sum + benchObject.x;
+            }
+            sum;
+            """.trimIndent(),
+        )
+        objectWrite = engine.parse(
+            """
+            for (var index = 0; index < $ITERATIONS; index++) {
+              benchObject.x = index;
+            }
+            benchObject.x;
+            """.trimIndent(),
+        )
+        functionCall = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = benchAdd(sum, 1);
+            }
+            sum;
+            """.trimIndent(),
+        )
+        recursion = engine.parse("benchFib($FIB_ARGUMENT);")
+    }
+
+    @TearDown
+    open fun tearDown() = runBlocking {
+        engine.close()
+    }
+
+    private fun run(program: Program): Double =
+        runBlocking { (engine.run(program) as JSNumber).value }
+
+    @Benchmark
+    open fun arithmeticLoop(): Double = run(arithmetic)
+
+    @Benchmark
+    open fun arrayReadLoop(): Double = run(arrayRead)
+
+    @Benchmark
+    open fun arrayWriteLoop(): Double = run(arrayWrite)
+
+    @Benchmark
+    open fun objectPropertyReadLoop(): Double = run(objectRead)
+
+    @Benchmark
+    open fun objectPropertyWriteLoop(): Double = run(objectWrite)
+
+    @Benchmark
+    open fun functionCallLoop(): Double = run(functionCall)
+
+    @Benchmark
+    open fun recursionFib(): Double = run(recursion)
+}
