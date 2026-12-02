@@ -24,6 +24,9 @@ internal class JSDeferredModuleNamespace(
     private val interpreter: Interpreter,
 ) : JSObject(prototype = null) {
 
+    /** 延迟命名空间属性会触发求值，不能使用普通对象读取缓存。 */
+    internal override val cachesOwnDataProperties: Boolean = false
+
     init {
         preventExtensions()
     }

@@ -104,6 +104,10 @@ class FunctionDeclaration(
      * 存在同名词法绑定或 catch 解构参数冲突时跳过扩展（不报早期错误）。
      */
     val annexBVarEligible: Boolean = true,
+    /** 函数体是否引用 arguments（Parser 预计算） */
+    internal val usesArguments: Boolean = false,
+    /** 函数体是否包含直接 eval（Parser 预计算） */
+    internal val containsDirectEval: Boolean = false,
 ) : Statement()
 
 /** if 语句。 */

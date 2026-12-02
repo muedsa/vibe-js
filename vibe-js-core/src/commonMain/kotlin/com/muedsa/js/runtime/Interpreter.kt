@@ -2405,7 +2405,65 @@ class Interpreter(
         if (function.isAsync) {
             return callAsyncFunction(function, effectiveThis, args, callRange)
         }
+        if (function.canUseSimpleCall) {
+            return executeSimpleUserFunction(function, effectiveThis, args, callRange)
+        }
         return executeUserFunction(function, effectiveThis, args, callRange)
+    }
+
+    /**
+     * 简单函数调用快路径：单环境、直接参数绑定、跳过 arguments 与空 hoist。
+     *
+     * 只处理 Parser 标记为不引用 arguments / 不含直接 eval、无声明提升与
+     * 参数表达式的函数；其他函数继续走完整 FunctionDeclarationInstantiation。
+     */
+    private suspend fun executeSimpleUserFunction(
+        function: JSFunction,
+        thisValue: JSValue,
+        args: List<JSValue>,
+        callRange: SourceRange?,
+    ): JSValue {
+        val environment = DeclarativeEnvironment(parent = function.closure, isVarScope = true)
+        val scope = FunctionScope(environment, environment, environment, hasParameterExpressions = false)
+        val previousFrame = frame
+        val functionFrame = createFunctionExecutionContext(
+            function,
+            thisValue,
+            scope,
+            environment,
+        )
+        if (callRange != null) currentRange = callRange
+        pushStackFrame(
+            function.name.ifEmpty { "anonymous" },
+            function.body?.range ?: function.expressionBody?.range,
+            sourceInfo = function.sourceInfo,
+        )
+        frame = functionFrame
+        try {
+            for (index in function.params.indices) {
+                val name = function.params[index].name!!
+                environment.createVarBinding(
+                    name,
+                    args.getOrElse(index) { JSUndefined },
+                )
+            }
+            currentFrame.lexicalEnv = environment
+            currentFrame.variableEnv = environment
+            currentFrame.inParameterInitialization = false
+            val completion = executeStatements(function.body!!.statements, false)
+            return when (completion) {
+                is Completion.Normal -> JSUndefined
+                is Completion.Return -> completion.value
+                is Completion.Break, is Completion.Continue ->
+                    throw syntaxError("Illegal break/continue statement")
+            }
+        } catch (error: Throwable) {
+            captureFailure(error)
+            throw error
+        } finally {
+            popStackFrame()
+            frame = previousFrame
+        }
     }
 
     /**
@@ -3096,6 +3154,8 @@ class Interpreter(
         lexicalNewTarget: JSValue? = null,
         allowsNewTarget: Boolean = true,
         forbidsArguments: Boolean = false,
+        usesArguments: Boolean = false,
+        containsDirectEval: Boolean = false,
         namedEvaluationHint: String? = null,
         privateEnvironment: PrivateEnvironment? = null,
         isClassConstructor: Boolean = false,
@@ -3155,6 +3215,8 @@ class Interpreter(
             lexicalNewTarget = lexicalNewTarget,
             allowsNewTarget = allowsNewTarget,
             forbidsArguments = forbidsArguments,
+            usesArguments = usesArguments,
+            containsDirectEval = containsDirectEval,
             namedEvaluationHint = namedEvaluationHint,
             privateEnvironment = privateEnvironment,
             isClassConstructor = isClassConstructor,
@@ -3324,6 +3386,8 @@ class Interpreter(
             varDeclarations = function.varDeclarations,
             functionDeclarations = function.functionDeclarations,
             isAsync = function.isAsync,
+            usesArguments = function.usesArguments,
+            containsDirectEval = function.containsDirectEval,
             functionObjectPrototype = functionObjectPrototype,
             sourceInfo = SourceInfo("<Function>"),
         )
@@ -3574,6 +3638,8 @@ class Interpreter(
                 functionDeclarations = declaration.functionDeclarations,
                 isAsync = declaration.isAsync,
                 isGenerator = declaration.isGenerator,
+                usesArguments = declaration.usesArguments,
+                containsDirectEval = declaration.containsDirectEval,
                 // 函数声明同样闭包捕获当前上下文的私有名环境
                 privateEnvironment = frame?.function?.privateEnvironment,
                 sourceText = declaration.sourceText,
@@ -3693,6 +3759,8 @@ class Interpreter(
                         functionDeclarations = statement.functionDeclarations,
                         isAsync = statement.isAsync,
                         isGenerator = statement.isGenerator,
+                        usesArguments = statement.usesArguments,
+                        containsDirectEval = statement.containsDirectEval,
                         privateEnvironment = frame?.function?.privateEnvironment,
                         sourceText = statement.sourceText,
                     )
@@ -3786,6 +3854,8 @@ class Interpreter(
                 functionDeclarations = statement.functionDeclarations,
                 isAsync = statement.isAsync,
                 isGenerator = statement.isGenerator,
+                usesArguments = statement.usesArguments,
+                containsDirectEval = statement.containsDirectEval,
                 privateEnvironment = frame?.function?.privateEnvironment,
                 sourceText = statement.sourceText,
             )
@@ -4756,6 +4826,8 @@ class Interpreter(
                         isAsync = expression.isAsync,
                         isGenerator = expression.isGenerator,
                         isMethod = expression.isMethodDefinition,
+                        usesArguments = expression.usesArguments,
+                        containsDirectEval = expression.containsDirectEval,
                         privateEnvironment = currentFrame.function?.privateEnvironment,
                         sourceText = expression.sourceText,
                     )
@@ -4773,6 +4845,8 @@ class Interpreter(
                         functionDeclarations = expression.functionDeclarations,
                         isAsync = expression.isAsync,
                         isGenerator = expression.isGenerator,
+                        usesArguments = expression.usesArguments,
+                        containsDirectEval = expression.containsDirectEval,
                         privateEnvironment = currentFrame.function?.privateEnvironment,
                         sourceText = expression.sourceText,
                     )
@@ -4848,6 +4922,29 @@ class Interpreter(
                             }
                         }
                         return getV(base, toPropertyKey(keyValue))
+                    }
+                    // 普通对象的静态自有数据属性：命中缓存时跳过描述符复制和原型链遍历。
+                    val staticName = if (!expression.computed) {
+                        (expression.property as? Identifier)?.name
+                    } else {
+                        null
+                    }
+                    if (staticName != null && base is JSObject && base.cachesOwnDataProperties) {
+                        val cached = expression.inlineCache as? PropertyReadCache
+                        if (cached != null &&
+                            cached.objectValue === base &&
+                            cached.version == base.propertyVersion
+                        ) {
+                            return cached.descriptor.value ?: JSUndefined
+                        }
+                        val key = PropertyKey.Str(staticName)
+                        val descriptor = base.getOwnProperty(key)
+                        if (descriptor != null && descriptor.isData) {
+                            expression.inlineCache =
+                                PropertyReadCache(base, base.propertyVersion, descriptor)
+                            return descriptor.value ?: JSUndefined
+                        }
+                        expression.inlineCache = null
                     }
                     getV(base, memberKey(expression))
                 }
@@ -8000,6 +8097,13 @@ class Interpreter(
         }
         return null
     }
+
+    /** 静态属性读取的单态缓存：对象身份 + 属性结构版本 + 自有数据描述符。 */
+    private class PropertyReadCache(
+        val objectValue: JSObject,
+        val version: Long,
+        val descriptor: PropertyDescriptor,
+    )
 
     /**
      * 读取表达式中的标识符；命中槽位缓存时绕过环境 Map 查找。

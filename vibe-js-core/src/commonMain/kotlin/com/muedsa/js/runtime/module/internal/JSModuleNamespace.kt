@@ -24,6 +24,9 @@ internal class JSModuleNamespace(
     private val interpreter: Interpreter,
 ) : JSObject(prototype = null) {
 
+    /** 导出属性由 live binding 合成，不能使用普通对象读取缓存。 */
+    internal override val cachesOwnDataProperties: Boolean = false
+
     init {
         preventExtensions()
     }

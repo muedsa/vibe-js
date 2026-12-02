@@ -12,6 +12,9 @@ class JSProxy(
     var handler: JSObject,
 ) : JSObject(prototype = null) {
 
+    /** Proxy 的属性读取必须走 trap，不能使用普通对象缓存。 */
+    internal override val cachesOwnDataProperties: Boolean = false
+
     /** 撤销后任何 trap 操作都抛 TypeError。 */
     var revoked: Boolean = false
 

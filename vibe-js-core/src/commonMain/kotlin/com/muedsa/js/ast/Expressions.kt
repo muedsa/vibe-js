@@ -173,6 +173,10 @@ class FunctionExpression(
     val fieldInitializer: Expression? = null,
     /** 源码文本（Function.prototype.toString 使用；null 表示不可用） */
     val sourceText: String? = null,
+    /** 函数体是否引用 arguments（Parser 预计算；含箭头函数内的引用） */
+    internal val usesArguments: Boolean = false,
+    /** 函数体是否包含直接 eval（Parser 预计算；保守标记 eval 标识符引用） */
+    internal val containsDirectEval: Boolean = false,
 ) : Expression()
 
 /**
@@ -215,7 +219,11 @@ class MemberExpr(
     val property: Expression,
     val computed: Boolean,
     override val range: SourceRange,
-) : Expression()
+) : Expression() {
+
+    /** 解释器的自有数据属性读取缓存；类型与失效规则由解释器维护。 */
+    internal var inlineCache: Any? = null
+}
 
 /** 函数调用。 */
 class CallExpr(

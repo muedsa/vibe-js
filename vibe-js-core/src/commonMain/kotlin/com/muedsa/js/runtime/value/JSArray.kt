@@ -30,6 +30,9 @@ open class JSArray(
         private const val MAX_PACKED_GAP = 1_000_000
     }
 
+    /** 数组索引语义由 packed/稀疏表维护，不能使用普通对象的自有属性读取缓存。 */
+    internal override val cachesOwnDataProperties: Boolean = false
+
     /** 数组索引属性（稀疏，按插入顺序保存）。packed 模式下保持为空。 */
     private val indexedProperties = LinkedHashMap<Long, PropertyDescriptor>()
 

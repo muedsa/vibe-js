@@ -54,6 +54,10 @@ class JSFunction(
     val allowsNewTarget: Boolean = true,
     /** class 字段初始化器/静态块语境：直接 eval 内也禁止 arguments 引用 */
     val forbidsArguments: Boolean = false,
+    /** 函数体是否引用 arguments（Parser 预计算） */
+    internal val usesArguments: Boolean = false,
+    /** 函数体是否包含直接 eval（Parser 预计算） */
+    internal val containsDirectEval: Boolean = false,
     /** 字段初始化器的 NamedEvaluation 名称提示（如 x = class {} 的 "x"） */
     val namedEvaluationHint: String? = null,
     /** 闭包捕获的私有名环境（class 成员与嵌套函数使用） */
@@ -117,6 +121,28 @@ class JSFunction(
 
     /** 函数 length：第一个默认值/rest 参数之前的参数个数。 */
     val functionLength: Int = params.takeWhile { it.defaultValue == null && !it.rest }.size
+
+    /**
+     * 是否可走简单调用快路径。
+     *
+     * 条件保守：非箭头/async/生成器/方法/构造器，无 var/函数声明、无参数表达式、
+     * 无直接 eval、不引用 arguments，且函数体不需要额外词法环境。
+     */
+    internal val canUseSimpleCall: Boolean = !isArrow &&
+        !isAsync &&
+        !isGenerator &&
+        !isMethod &&
+        !isClassConstructor &&
+        !containsDirectEval &&
+        !usesArguments &&
+        expressionBody == null &&
+        body != null &&
+        !body.requiresEnvironment &&
+        !body.hasUsingDeclaration &&
+        varDeclarations.isEmpty() &&
+        functionDeclarations.isEmpty() &&
+        params.all { it.name != null && !it.rest && it.defaultValue == null && it.pattern == null } &&
+        params.mapNotNull { it.name }.distinct().size == params.size
 
     /** 动态构造（Function/AsyncFunction）保留的源码文本，供 Function.prototype.toString 使用。 */
     var sourceText: String? = null

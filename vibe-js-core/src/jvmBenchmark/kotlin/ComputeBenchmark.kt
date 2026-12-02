@@ -27,7 +27,8 @@ import kotlinx.coroutines.runBlocking
  * 因此不把词法/语法分析成本混入计算吞吐。数组和对象在 setup 阶段一次性创建，
  * 循环体只测量属性读取、数组索引、函数调用和递归本身。
  *
- * 同时提供顶层脚本与函数内局部变量两组算术/数组负载，用于观察槽位化前后差异。
+ * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、方法调用和闭包创建负载，
+ * 用于观察槽位化、函数调用快路径与属性读取缓存的效果。
  * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
  * 解释器固定开销，也不会让单个 benchmark 过长。
  */
@@ -53,6 +54,8 @@ open class ComputeBenchmark {
     private lateinit var objectRead: Program
     private lateinit var objectWrite: Program
     private lateinit var functionCall: Program
+    private lateinit var methodCall: Program
+    private lateinit var closureCreate: Program
     private lateinit var recursion: Program
 
     @Setup
@@ -178,6 +181,33 @@ open class ComputeBenchmark {
             sum;
             """.trimIndent(),
         )
+        methodCall = engine.parse(
+            """
+            var benchReceiver = {
+              base: 1,
+              add: function (value) {
+                return this.base + value;
+              }
+            };
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = benchReceiver.add(sum);
+            }
+            sum;
+            """.trimIndent(),
+        )
+        closureCreate = engine.parse(
+            """
+            for (var index = 0; index < $ITERATIONS; index++) {
+              (function (value) {
+                return function () {
+                  return value;
+                };
+              })(index);
+            }
+            0;
+            """.trimIndent(),
+        )
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
     }
 
@@ -215,6 +245,12 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun functionCallLoop(): Double = run(functionCall)
+
+    @Benchmark
+    open fun methodCallLoop(): Double = run(methodCall)
+
+    @Benchmark
+    open fun closureCreateLoop(): Double = run(closureCreate)
 
     @Benchmark
     open fun recursionFib(): Double = run(recursion)

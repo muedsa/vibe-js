@@ -136,6 +136,72 @@ class ScopeSlotRegressionTest {
     }
 
     @Test
+    fun `简单函数调用快路径保持参数结果`() = runTest {
+        val result = script(
+            """
+            function add(left, right) {
+              return left + right;
+            }
+            add(2, 3);
+            """.trimIndent(),
+        )
+        assertEquals(5.0, (result as com.muedsa.js.runtime.value.JSNumber).value)
+    }
+
+    @Test
+    fun `引用 arguments 的函数不能跳过 arguments 绑定`() = runTest {
+        val result = script(
+            """
+            function first(value) {
+              return arguments[0] + value;
+            }
+            first(4);
+            """.trimIndent(),
+        )
+        assertEquals(8.0, (result as com.muedsa.js.runtime.value.JSNumber).value)
+    }
+
+    @Test
+    fun `嵌套箭头引用 arguments 会标记外层函数`() = runTest {
+        val result = script(
+            """
+            function readOuter() {
+              return (() => arguments[0])();
+            }
+            readOuter(7);
+            """.trimIndent(),
+        )
+        assertEquals(7.0, (result as com.muedsa.js.runtime.value.JSNumber).value)
+    }
+
+    @Test
+    fun `模板表达式中的 arguments 会标记外层函数`() = runTest {
+        val result = script(
+            $$"""
+            function templateArguments() {
+              return `${arguments[0]}`;
+            }
+            templateArguments("ok");
+            """.trimIndent(),
+        )
+        assertEquals("ok", text(result))
+    }
+
+    @Test
+    fun `直接 eval 的函数仍使用完整声明实例化`() = runTest {
+        val result = script(
+            """
+            function mutate(value) {
+              eval("value = value + 1");
+              return value;
+            }
+            mutate(4);
+            """.trimIndent(),
+        )
+        assertEquals(5.0, (result as com.muedsa.js.runtime.value.JSNumber).value)
+    }
+
+    @Test
     fun `eval 修改已有 var 绑定后可被再次读取`() = runTest {
         val result = script(
             """

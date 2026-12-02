@@ -84,6 +84,22 @@ open class JSObject(
     /** 自有属性表（按插入顺序）。 */
     private val ownProperties: MutableMap<PropertyKey, PropertyDescriptor> = LinkedHashMap()
 
+    /**
+     * 自有属性结构版本；属性新增/删除/重定义时递增。
+     *
+     * 解释器的静态属性读取缓存用它判断缓存的描述符是否仍然有效；直接修改
+     * 描述符 value 不改变结构，因此不需要递增。
+     */
+    internal var propertyVersion: Long = 0L
+        private set
+
+    /** 是否允许解释器缓存自有数据属性读取；特殊对象子类覆盖为 false。 */
+    internal open val cachesOwnDataProperties: Boolean get() = true
+
+    private fun bumpPropertyVersion() {
+        propertyVersion++
+    }
+
     /** 是否可扩展（能否新增属性）。 */
     var extensible: Boolean = true
         private set
@@ -199,6 +215,7 @@ open class JSObject(
         val existing = ownProperties[key]
         if (existing == null && !extensible) return false
         ownProperties[key] = descriptor
+        bumpPropertyVersion()
         return true
     }
 
@@ -211,12 +228,13 @@ open class JSObject(
         val descriptor = ownProperties[key] ?: return true
         if (!descriptor.configurable) return false
         ownProperties.remove(key)
+        bumpPropertyVersion()
         return true
     }
 
     /** 内部使用：无视属性标志移除自有属性（用于创建后修正内建语义）。 */
     fun removeOwnPropertyIgnoringAttributes(key: PropertyKey) {
-        ownProperties.remove(key)
+        if (ownProperties.remove(key) != null) bumpPropertyVersion()
     }
 
     /** 便捷方法：定义数据属性。 */
@@ -255,6 +273,7 @@ open class JSObject(
             descriptor.value = value
         } else if (descriptor == null) {
             ownProperties[key] = PropertyDescriptor.data(value)
+            bumpPropertyVersion()
         }
     }
 

@@ -74,6 +74,9 @@ class JSTypedArray(
     private val lengthTracking: Boolean = false,
 ) : JSObject(prototype) {
 
+    /** TypedArray 的整数索引由 buffer 合成，不能使用普通对象读取缓存。 */
+    internal override val cachesOwnDataProperties: Boolean = false
+
     private val storedLength: Int = length
 
     companion object {

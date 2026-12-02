@@ -199,6 +199,38 @@ class Parser(
     private var argumentsForbidden = argumentsForbiddenContext
 
     /**
+     * 当前函数边界的 arguments / 直接 eval 使用情况。
+     *
+     * 箭头函数不创建 arguments 绑定，引用会穿透到最近的非箭头函数；因此每个
+     * 函数体入栈一个状态，箭头函数标记 [forwardsArguments]。
+     */
+    private class FunctionUsageState(val forwardsArguments: Boolean) {
+        var usesArguments = false
+        var containsDirectEval = false
+    }
+
+    private val functionUsageStack = ArrayList<FunctionUsageState>()
+
+    private fun markIdentifierUsage(name: String) {
+        if (name != "arguments" && name != "eval") return
+        for (index in functionUsageStack.indices.reversed()) {
+            val state = functionUsageStack[index]
+            if (name == "arguments") {
+                if (!state.forwardsArguments) {
+                    state.usesArguments = true
+                    return
+                }
+            } else {
+                // 直接 eval 的 var/arguments 可见性属于最近的非箭头函数。
+                if (!state.forwardsArguments) {
+                    state.containsDirectEval = true
+                    return
+                }
+            }
+        }
+    }
+
+    /**
      * class 静态初始化块内禁止把 await 用作标识符。
      * 函数/方法/箭头的函数体恢复 [~Await] 语境；箭头参数仍沿用外层限制。
      */
@@ -1606,6 +1638,8 @@ class Parser(
             sourceText = sourceSlice(SourceRange(start, bodyInfo.body.range.end)),
             annexBLegacy = annexBLegacy,
             annexBVarEligible = annexBVarEligible,
+            usesArguments = bodyInfo.usesArguments,
+            containsDirectEval = bodyInfo.containsDirectEval,
         ))
     }
 
@@ -1661,6 +1695,8 @@ class Parser(
             functionDeclarations = bodyInfo.functionDeclarations,
             range = SourceRange(startPos, bodyInfo.body.range.end),
             sourceText = sourceSlice(SourceRange(startPos, bodyInfo.body.range.end)),
+            usesArguments = bodyInfo.usesArguments,
+            containsDirectEval = bodyInfo.containsDirectEval,
         ))
     }
 
@@ -1808,9 +1844,15 @@ class Parser(
             hasArgumentsBinding = !isArrow && !staticBlock,
         )
         val bodyScope = declScopes.last()
+        val usageState = if (staticBlock) {
+            null
+        } else {
+            FunctionUsageState(forwardsArguments = isArrow).also { functionUsageStack.add(it) }
+        }
         val body = try {
             parseBlockStatement(trackScope = false, environmentScope = bodyScope)
         } finally {
+            if (usageState != null) functionUsageStack.removeAt(functionUsageStack.lastIndex)
             popDeclScope()
             if (staticBlock) staticBlockDepths.removeAt(staticBlockDepths.lastIndex)
             functionDepth = outerFunctionDepth
@@ -1839,6 +1881,8 @@ class Parser(
             strict = innerStrict,
             varDeclarations = hoist.varDeclarations,
             functionDeclarations = hoist.functionDeclarations,
+            usesArguments = usageState?.usesArguments == true,
+            containsDirectEval = usageState?.containsDirectEval == true,
         )
     }
 
@@ -3682,6 +3726,7 @@ class Parser(
                     parseFunctionExpression(token.range.start, isAsync = true)
                 } else {
                     advance()
+                    markIdentifierUsage(token.value)
                     trackAstNode(Identifier(token.value, token.range))
                 }
             }
@@ -3871,6 +3916,8 @@ class Parser(
                         inFormalParameters = inFormalParameters,
                         awaitIdentifierForbidden = awaitIdentifierForbidden,
                     )
+                    // 模板子解析器中的 arguments/直接 eval 同样属于外层函数
+                    subParser.functionUsageStack.addAll(functionUsageStack)
                     val subExpression = subParser.parseExpressionInput()
                     if (subParser.moduleHasTopLevelAwait) moduleHasTopLevelAwait = true
                     // 子解析器新增的节点计入父解析器，后续模板与节点继续共用剩余预算。
@@ -4054,6 +4101,7 @@ class Parser(
                     lastPropertyKeyToken?.let { validateIdentifierToken(it) }
                     validateIdentifierName(key.name, strict)
                     validateStaticBlockReferenceName(key.name)
+                    markIdentifierUsage(key.name)
                     val identifier = trackAstNode(Identifier(key.name, key.range))
                     if (match(TokenType.ASSIGN)) {
                         if (patternSyntaxDepth == 0) {
@@ -4475,6 +4523,8 @@ class Parser(
         val strict: Boolean,
         val varDeclarations: List<String>,
         val functionDeclarations: List<FunctionDeclaration>,
+        val usesArguments: Boolean = false,
+        val containsDirectEval: Boolean = false,
     )
 
     /** 变量提升信息。 */
@@ -5354,6 +5404,8 @@ class Parser(
                 functionDeclarations = expression.functionDeclarations,
                 range = expression.range,
                 sourceText = expression.sourceText,
+                usesArguments = expression.usesArguments,
+                containsDirectEval = expression.containsDirectEval,
             )
             return ModuleParseResult(
                 item = ExportDefaultDeclaration(

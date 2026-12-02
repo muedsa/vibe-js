@@ -457,13 +457,13 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
 | `JSNumber` 包装对象分配 | 已实现特殊值（±0/NaN/±Infinity）与 [-128, 1024] 小整数缓存；解释器字面量/算术/自增/长度路径复用实例 | 值模型与 Interpreter 热路径 |
-| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；可进一步缓存函数对象 | 仅 Interpreter |
+| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments | 仅 Interpreter |
 | 语句控制流使用 `Completion` | 保持不变 | 无 |
 | AST 遍历执行 | 新增 `Executor` 实现（指令/闭包） | Parser/AST/内建/API 不变 |
-| 属性表使用 LinkedHashMap | 可替换为更紧凑的存储或内联缓存 | JSObject 内部 |
+| 属性表使用 LinkedHashMap | 普通对象静态自有数据属性增加单态读取缓存；可继续替换为更紧凑的存储或读写内联缓存 | JSObject/Interpreter 内部 |
 | 内建集中安装 | 已按模块拆分 | 无 |
 
-这些替换均不需要修改 Parser、AST、内建模块或公共 API。
+上述优化都不改变公共 API 或内建模块契约；arguments/直接 eval 标记由 Parser 预计算并存入 AST，属性读取缓存只使用 AST 内部缓存字段。涉及 Parser 预分配槽位或 Executor 的后续项会作为独立设计处理。
 
 ### 9.1 基准现状（JVM，参考值）
 
@@ -517,7 +517,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 ### 9.2 计算型负载基准
 
-`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
+`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用、方法调用、闭包创建和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
 
 ```powershell
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
@@ -527,23 +527,33 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 | 场景 | 本次 |
 |---|---:|
-| `arithmeticLoop` | 219.0 ms/op |
-| `arrayReadLoop` | 248.7 ms/op |
-| `arrayWriteLoop` | 207.0 ms/op |
-| `functionCallLoop` | 394.0 ms/op |
-| `localArithmeticLoop` | 127.6 ms/op |
-| `localArrayReadLoop` | 145.6 ms/op |
-| `localReadLoop` | 189.4 ms/op |
-| `objectPropertyReadLoop` | 229.7 ms/op |
-| `objectPropertyWriteLoop` | 230.9 ms/op |
-| `recursionFib`（`fib(20)`） | 37.7 ms/op |
+| `arithmeticLoop` | 219.2 ms/op |
+| `arrayReadLoop` | 248.1 ms/op |
+| `arrayWriteLoop` | 193.4 ms/op |
+| `functionCallLoop` | 287.4 ms/op |
+| `localArithmeticLoop` | 125.4 ms/op |
+| `localArrayReadLoop` | 141.5 ms/op |
+| `localReadLoop` | 183.4 ms/op |
+| `methodCallLoop` | 290.6 ms/op |
+| `closureCreateLoop` | 207.0 ms/op |
+| `objectPropertyReadLoop` | 218.0 ms/op |
+| `objectPropertyWriteLoop` | 225.9 ms/op |
+| `recursionFib`（`fib(20)`） | 24.9 ms/op |
 
 局部变量槽位读写快路径相对同一实现的槽位化前基线：
 
 | 场景 | 槽位化前 | 槽位化后 | 变化 |
 |---|---:|---:|---:|
-| `localArithmeticLoop` | 149.7 ms/op | 127.6 ms/op | −14.8% |
-| `localArrayReadLoop` | 177.9 ms/op | 145.6 ms/op | −18.2% |
+| `localArithmeticLoop` | 149.7 ms/op | 125.4 ms/op | −16.2% |
+| `localArrayReadLoop` | 177.9 ms/op | 141.5 ms/op | −20.5% |
+
+函数调用与属性读取优化相对快路径前基线：
+
+| 场景 | 优化前 | 优化后 | 变化 |
+|---|---:|---:|---:|
+| `functionCallLoop` | 392.4 ms/op | 287.4 ms/op | −26.8% |
+| `recursionFib`（`fib(20)`） | 37.2 ms/op | 24.9 ms/op | −33.0% |
+| `objectPropertyReadLoop` | 228.6 ms/op | 218.0 ms/op | −4.6% |
 
 早先 packed 数组阶段的历史记录（当时背景负载与本次不同，只作纵向参考）：
 
@@ -557,7 +567,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
 | `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；当前仍是运行时槽位缓存，Parser 预分配槽位和扁平闭包可作为下一步。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；当前仍是运行时槽位缓存，Parser 预分配槽位和扁平闭包可作为下一步。函数调用提升来自 Parser 预计算的 arguments / 直接 eval 标记与简单函数单环境、直接参数绑定快路径；对象属性提升来自普通对象静态自有数据属性的单态读取缓存（Proxy、数组、TypedArray、模块命名空间不缓存）。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。
 
 ## 10. 阶段状态
 
