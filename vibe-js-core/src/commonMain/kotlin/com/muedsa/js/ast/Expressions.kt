@@ -22,6 +22,9 @@ class Identifier(
     internal var cachedBinding: Any? = null
     internal var cachedLexicalVersion: Int = -1
     internal var cachedOwnerVersion: Int = -1
+
+    /** 全局对象自有数据属性读取缓存；仅全局脚本环境使用。 */
+    internal var globalReadCache: Any? = null
 }
 
 /** 数字字面量。 */

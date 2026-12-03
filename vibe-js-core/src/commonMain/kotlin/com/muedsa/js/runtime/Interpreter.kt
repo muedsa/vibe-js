@@ -1115,6 +1115,23 @@ class Interpreter(
         ) ?: return false
         // 空描述符不改变属性：无需进入存储层，也避免触发 arguments 映射等副作用
         if (descriptor.isEmpty) return true
+        // 只更新已有可写数据属性值时保留描述符对象：结构未变化，读取缓存不应失效。
+        // arguments 的映射索引有额外副作用，数组/TypedArray/模块命名空间有专属存储。
+        if (descriptor.hasValue &&
+            !descriptor.hasWritable &&
+            !descriptor.hasGet &&
+            !descriptor.hasSet &&
+            !descriptor.hasEnumerable &&
+            !descriptor.hasConfigurable &&
+            objectValue.cachesOwnDataProperties &&
+            objectValue !is JSArguments &&
+            current != null &&
+            current.isData &&
+            current.writable
+        ) {
+            objectValue.setOwnDataValue(key, merged.value ?: JSUndefined)
+            return true
+        }
         return defineOwnPropertyOn(objectValue, key, merged)
     }
 
@@ -8105,6 +8122,14 @@ class Interpreter(
         val descriptor: PropertyDescriptor,
     )
 
+    /** 全局对象静态标识符的单态读取缓存。 */
+    private class GlobalReadCache(
+        val globalObject: JSObject,
+        val descriptor: PropertyDescriptor,
+        val objectVersion: Long,
+        val lexicalVersion: Int,
+    )
+
     /**
      * 读取表达式中的标识符；命中槽位缓存时绕过环境 Map 查找。
      *
@@ -8126,6 +8151,18 @@ class Interpreter(
                     throw referenceError("Cannot access '${expression.name}' before initialization")
                 }
                 return binding.value
+            }
+        }
+
+        // 全局脚本环境：全局 var/function/内建直接命中全局对象自有数据属性。
+        if (lexical === context.globalEnvironment && lexical is DeclarativeEnvironment) {
+            val cache = expression.globalReadCache as? GlobalReadCache
+            if (cache != null &&
+                cache.globalObject === context.globalObject &&
+                cache.objectVersion == cache.globalObject.propertyVersion &&
+                cache.lexicalVersion == lexical.version
+            ) {
+                return cache.descriptor.value ?: JSUndefined
             }
         }
 
@@ -8174,6 +8211,26 @@ class Interpreter(
             }
             current = current.parent
             depth++
+        }
+        if (lexical === context.globalEnvironment &&
+            lexical is DeclarativeEnvironment &&
+            current is ObjectEnvironment &&
+            current.bindingObject === context.globalObject &&
+            current.withBaseObject() == null &&
+            current.parent == null &&
+            current.bindingObject.cachesOwnDataProperties
+        ) {
+            val globalObject = current.bindingObject
+            val descriptor = globalObject.getOwnProperty(PropertyKey.Str(expression.name))
+            if (descriptor != null && descriptor.isData) {
+                expression.globalReadCache = GlobalReadCache(
+                    globalObject = globalObject,
+                    descriptor = descriptor,
+                    objectVersion = globalObject.propertyVersion,
+                    lexicalVersion = lexical.version,
+                )
+                return descriptor.value ?: JSUndefined
+            }
         }
         return lexical.getBinding(expression.name)
             ?: throw referenceError("${expression.name} is not defined")
