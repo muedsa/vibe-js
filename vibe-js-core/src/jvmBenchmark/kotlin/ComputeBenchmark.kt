@@ -27,8 +27,8 @@ import kotlinx.coroutines.runBlocking
  * 因此不把词法/语法分析成本混入计算吞吐。数组和对象在 setup 阶段一次性创建，
  * 循环体只测量属性读取、数组索引、函数调用和递归本身。
  *
- * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、方法调用和闭包创建负载，
- * 用于观察槽位化、函数调用快路径与属性读取缓存的效果。
+ * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、方法调用、闭包创建和
+ * 混合缓存负载，用于观察槽位化、函数调用快路径与属性/全局读取缓存的效果。
  * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
  * 解释器固定开销，也不会让单个 benchmark 过长。
  */
@@ -56,6 +56,7 @@ open class ComputeBenchmark {
     private lateinit var functionCall: Program
     private lateinit var methodCall: Program
     private lateinit var closureCreate: Program
+    private lateinit var mixed: Program
     private lateinit var recursion: Program
 
     @Setup
@@ -208,6 +209,30 @@ open class ComputeBenchmark {
             0;
             """.trimIndent(),
         )
+        mixed = engine.parse(
+            """
+            var mixedReceiver = {
+              base: 1,
+              add: function (value) {
+                return this.base + value;
+              }
+            };
+            (function () {
+              var local = 1;
+              var total = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                total = total + index;
+                local = local + 1;
+                total = total + benchArray[index];
+                benchObject.x = benchObject.x + 1;
+                total = total + benchObject.x;
+                total = benchAdd(total, local);
+                total = mixedReceiver.add(total);
+              }
+              return total;
+            })();
+            """.trimIndent(),
+        )
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
     }
 
@@ -251,6 +276,9 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun closureCreateLoop(): Double = run(closureCreate)
+
+    @Benchmark
+    open fun mixedLoop(): Double = run(mixed)
 
     @Benchmark
     open fun recursionFib(): Double = run(recursion)

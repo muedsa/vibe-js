@@ -517,7 +517,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 ### 9.2 计算型负载基准
 
-`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用、方法调用、闭包创建和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
+`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用、方法调用、闭包创建、混合缓存负载和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
 
 ```powershell
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
@@ -527,30 +527,31 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 | 场景 | 本次 |
 |---|---:|
-| `arithmeticLoop` | 211.0 ms/op |
-| `arrayReadLoop` | 221.5 ms/op |
-| `arrayWriteLoop` | 187.9 ms/op |
-| `functionCallLoop` | 293.9 ms/op |
-| `localArithmeticLoop` | 131.9 ms/op |
-| `localArrayReadLoop` | 149.7 ms/op |
-| `localReadLoop` | 189.2 ms/op |
-| `methodCallLoop` | 284.0 ms/op |
-| `closureCreateLoop` | 217.8 ms/op |
-| `objectPropertyReadLoop` | 218.4 ms/op |
-| `objectPropertyWriteLoop` | 213.8 ms/op |
-| `recursionFib`（`fib(20)`） | 26.5 ms/op |
+| `arithmeticLoop` | 211.8 ms/op |
+| `arrayReadLoop` | 227.5 ms/op |
+| `arrayWriteLoop` | 193.3 ms/op |
+| `functionCallLoop` | 292.5 ms/op |
+| `localArithmeticLoop` | 136.5 ms/op |
+| `localArrayReadLoop` | 155.4 ms/op |
+| `localReadLoop` | 197.4 ms/op |
+| `methodCallLoop` | 285.8 ms/op |
+| `closureCreateLoop` | 215.6 ms/op |
+| `mixedLoop` | 1004.5 ms/op |
+| `objectPropertyReadLoop` | 211.5 ms/op |
+| `objectPropertyWriteLoop` | 220.4 ms/op |
+| `recursionFib`（`fib(20)`） | 27.2 ms/op |
 
 全局对象读取缓存与属性值原地更新后，全局负载对比：
 
 | 场景 | 缓存前 | 缓存后 | 变化 |
 |---|---:|---:|---:|
-| `arithmeticLoop` | 219.2 ms/op | 211.0 ms/op | −3.7% |
-| `arrayReadLoop` | 248.1 ms/op | 221.5 ms/op | −10.7% |
-| `arrayWriteLoop` | 193.4 ms/op | 187.9 ms/op | −2.8% |
-| `methodCallLoop` | 290.6 ms/op | 284.0 ms/op | −2.3% |
-| `objectPropertyWriteLoop` | 225.9 ms/op | 213.8 ms/op | −5.3% |
+| `arithmeticLoop` | 219.2 ms/op | 211.8 ms/op | −3.4% |
+| `arrayReadLoop` | 248.1 ms/op | 227.5 ms/op | −8.3% |
+| `arrayWriteLoop` | 193.4 ms/op | 193.3 ms/op | −0.1% |
+| `methodCallLoop` | 290.6 ms/op | 285.8 ms/op | −1.7% |
+| `objectPropertyWriteLoop` | 225.9 ms/op | 220.4 ms/op | −2.4% |
 
-本轮本机背景负载比上一轮高约 5%，局部变量和闭包指标同步变慢，因此全局读负载的下降仍应视为正向信号；函数调用与 `fib` 的差异落在噪声范围。
+本轮本机背景负载比上一轮高约 5%，局部变量和闭包指标同步变慢，因此全局读负载的下降仍应视为正向信号；函数调用与 `fib` 的差异落在噪声范围。`mixedLoop` 在同一循环中混合全局读取、局部槽位、数组索引、对象读写、普通函数调用和方法调用，主要用于观察缓存污染与缓存未命中路径，不作为单一优化指标。
 
 局部变量槽位读写快路径相对同一实现的槽位化前基线（阶段性优化轮次，不与上方最新表直接相减，原因见下方负载说明）：
 
