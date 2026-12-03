@@ -2441,14 +2441,8 @@ class Interpreter(
         callRange: SourceRange?,
     ): JSValue {
         val environment = DeclarativeEnvironment(parent = function.closure, isVarScope = true)
-        val scope = FunctionScope(environment, environment, environment, hasParameterExpressions = false)
         val previousFrame = frame
-        val functionFrame = createFunctionExecutionContext(
-            function,
-            thisValue,
-            scope,
-            environment,
-        )
+        val functionFrame = createSimpleFunctionExecutionContext(function, thisValue, environment)
         if (callRange != null) currentRange = callRange
         pushStackFrame(
             function.name.ifEmpty { "anonymous" },
@@ -2805,6 +2799,24 @@ class Interpreter(
         thisInitialized = function.lexicalThisSource?.thisBound ?: true,
         variableEnv = variableEnvironment,
         inParameterInitialization = scope.hasParameterExpressions,
+    ).also {
+        it.sourceModule = function.sourceModule
+        it.sourceModuleKnown = true
+        it.moduleFrameOwner = function.sourceModule ?: currentModuleRecord
+    }
+
+    /** 简单函数单环境快路径的执行上下文，避免为了复用参数/var 环境额外构造 FunctionScope。 */
+    private fun createSimpleFunctionExecutionContext(
+        function: JSFunction,
+        thisValue: JSValue,
+        environment: DeclarativeEnvironment,
+    ): ExecutionContext = ExecutionContext(
+        lexicalEnv = environment,
+        thisValue = thisValue,
+        strict = function.strict,
+        function = function,
+        variableEnv = environment,
+        inParameterInitialization = false,
     ).also {
         it.sourceModule = function.sourceModule
         it.sourceModuleKnown = true
@@ -4941,28 +4953,8 @@ class Interpreter(
                         return getV(base, toPropertyKey(keyValue))
                     }
                     // 普通对象的静态自有数据属性：命中缓存时跳过描述符复制和原型链遍历。
-                    val staticName = if (!expression.computed) {
-                        (expression.property as? Identifier)?.name
-                    } else {
-                        null
-                    }
-                    if (staticName != null && base is JSObject && base.cachesOwnDataProperties) {
-                        val cached = expression.inlineCache as? PropertyReadCache
-                        if (cached != null &&
-                            cached.objectValue === base &&
-                            cached.version == base.propertyVersion
-                        ) {
-                            return cached.descriptor.value ?: JSUndefined
-                        }
-                        val key = PropertyKey.Str(staticName)
-                        val descriptor = base.getOwnProperty(key)
-                        if (descriptor != null && descriptor.isData) {
-                            expression.inlineCache =
-                                PropertyReadCache(base, base.propertyVersion, descriptor)
-                            return descriptor.value ?: JSUndefined
-                        }
-                        expression.inlineCache = null
-                    }
+                    val staticValue = readStaticOwnDataMember(expression, base)
+                    if (staticValue != null) return staticValue
                     getV(base, memberKey(expression))
                 }
             }
@@ -6344,6 +6336,16 @@ class Interpreter(
 
         // 标识符调用：this 取引用基环境的 WithBaseObject（with 绑定对象），否则 undefined
         if (calleeExpression is Identifier) {
+            if (!hasWithEnvironment()) {
+                val function = readIdentifierValue(calleeExpression)
+                val arguments = evaluateArguments(expression.arguments)
+                if (!isCallable(function)) {
+                    throw typeError(
+                        "${describeValue(function)} is not a function (at ${expression.range})"
+                    )
+                }
+                return invokeOrTail(function, JSUndefined, arguments, expression.range, tail)
+            }
             val owner = findBindingOwner(calleeExpression.name)
             val function = readIdentifierReference(owner, calleeExpression.name)
             val thisValue = (owner as? ObjectEnvironment)?.withBaseObject() ?: JSUndefined
@@ -6374,7 +6376,8 @@ class Interpreter(
             val function = if (privateName != null) {
                 getPrivateMember(base, resolvePrivateName(privateName))
             } else {
-                getV(base, memberKey(calleeExpression))
+                readStaticOwnDataMember(calleeExpression, base)
+                    ?: getV(base, memberKey(calleeExpression))
             }
             val arguments = evaluateArguments(expression.arguments)
             if (!isCallable(function)) {
@@ -6491,6 +6494,22 @@ class Interpreter(
     }
 
     private suspend fun evaluateArguments(expressions: List<Expression>): List<JSValue> {
+        // 常见 0/1/2 参数调用避免 ArrayList 分配；展开参数仍走通用收集路径。
+        when (expressions.size) {
+            0 -> return emptyList()
+            1 -> {
+                val expression = expressions[0]
+                if (expression !is SpreadElement) return listOf(evaluate(expression))
+            }
+
+            2 -> {
+                val first = expressions[0]
+                val second = expressions[1]
+                if (first !is SpreadElement && second !is SpreadElement) {
+                    return listOf(evaluate(first), evaluate(second))
+                }
+            }
+        }
         val values = ArrayList<JSValue>(expressions.size)
         for (expression in expressions) {
             if (expression is SpreadElement) {
@@ -8115,6 +8134,16 @@ class Interpreter(
         return null
     }
 
+    /** 当前环境链是否存在活动 with 环境；无 with 时标识符调用的 this 恒为 undefined。 */
+    private fun hasWithEnvironment(): Boolean {
+        var environment: Environment? = currentFrame.lexicalEnv
+        while (environment != null) {
+            if (environment is ObjectEnvironment && environment.withBaseObject() != null) return true
+            environment = environment.parent
+        }
+        return false
+    }
+
     /** 静态属性读取的单态缓存：对象身份 + 属性结构版本 + 自有数据描述符。 */
     private class PropertyReadCache(
         val objectValue: JSObject,
@@ -8129,6 +8158,32 @@ class Interpreter(
         val objectVersion: Long,
         val lexicalVersion: Int,
     )
+
+    /** 读取静态成员的自有数据属性；非普通对象/访问器/未命中返回 null 交给通用 getV。 */
+    private fun readStaticOwnDataMember(expression: MemberExpr, base: JSValue): JSValue? {
+        if (expression.computed) return null
+        val name = (expression.property as? Identifier)?.name ?: return null
+        val objectValue = base as? JSObject ?: return null
+        if (!objectValue.cachesOwnDataProperties) return null
+        val cached = expression.inlineCache as? PropertyReadCache
+        if (cached != null &&
+            cached.objectValue === objectValue &&
+            cached.version == objectValue.propertyVersion
+        ) {
+            return cached.descriptor.value ?: JSUndefined
+        }
+        val descriptor = objectValue.getOwnProperty(PropertyKey.Str(name))
+        if (descriptor != null && descriptor.isData) {
+            expression.inlineCache = PropertyReadCache(
+                objectValue = objectValue,
+                version = objectValue.propertyVersion,
+                descriptor = descriptor,
+            )
+            return descriptor.value ?: JSUndefined
+        }
+        expression.inlineCache = null
+        return null
+    }
 
     /**
      * 读取表达式中的标识符；命中槽位缓存时绕过环境 Map 查找。

@@ -27,8 +27,8 @@ import kotlinx.coroutines.runBlocking
  * 因此不把词法/语法分析成本混入计算吞吐。数组和对象在 setup 阶段一次性创建，
  * 循环体只测量属性读取、数组索引、函数调用和递归本身。
  *
- * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、方法调用、闭包创建和
- * 混合缓存负载，用于观察槽位化、函数调用快路径与属性/全局读取缓存的效果。
+ * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、不同参数数量的调用、
+ * 方法调用、闭包创建和混合缓存负载，用于观察槽位化、函数调用快路径与属性/全局读取缓存的效果。
  * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
  * 解释器固定开销，也不会让单个 benchmark 过长。
  */
@@ -54,6 +54,10 @@ open class ComputeBenchmark {
     private lateinit var objectRead: Program
     private lateinit var objectWrite: Program
     private lateinit var functionCall: Program
+    private lateinit var zeroArgCall: Program
+    private lateinit var oneArgCall: Program
+    private lateinit var threeArgCall: Program
+    private lateinit var spreadCall: Program
     private lateinit var methodCall: Program
     private lateinit var closureCreate: Program
     private lateinit var mixed: Program
@@ -78,12 +82,28 @@ open class ComputeBenchmark {
             configurable = true,
         )
         engine.registry.defineGlobal("benchObject", objectValue)
+        engine.registry.defineGlobal(
+            name = "benchSpreadArgs",
+            value = JSArray(
+                initialElements = listOf(JSNumber(1.0), JSNumber(2.0), JSNumber(3.0)),
+                prototype = engine.intrinsics.arrayPrototype,
+            ),
+        )
 
         runBlocking {
             engine.run(
                 """
                 function benchAdd(left, right) {
                   return left + right;
+                }
+                function benchZero() {
+                  return 1;
+                }
+                function benchIdentity(value) {
+                  return value;
+                }
+                function benchSum3(left, middle, right) {
+                  return left + middle + right;
                 }
                 function benchFib(n) {
                   return n < 2 ? n : benchFib(n - 1) + benchFib(n - 2);
@@ -182,6 +202,42 @@ open class ComputeBenchmark {
             sum;
             """.trimIndent(),
         )
+        zeroArgCall = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = sum + benchZero();
+            }
+            sum;
+            """.trimIndent(),
+        )
+        oneArgCall = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = benchIdentity(sum + 1);
+            }
+            sum;
+            """.trimIndent(),
+        )
+        threeArgCall = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = benchSum3(sum, 1, 2);
+            }
+            sum;
+            """.trimIndent(),
+        )
+        spreadCall = engine.parse(
+            """
+            var sum = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              sum = sum + benchSum3(...benchSpreadArgs);
+            }
+            sum;
+            """.trimIndent(),
+        )
         methodCall = engine.parse(
             """
             var benchReceiver = {
@@ -270,6 +326,18 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun functionCallLoop(): Double = run(functionCall)
+
+    @Benchmark
+    open fun zeroArgCallLoop(): Double = run(zeroArgCall)
+
+    @Benchmark
+    open fun oneArgCallLoop(): Double = run(oneArgCall)
+
+    @Benchmark
+    open fun threeArgCallLoop(): Double = run(threeArgCall)
+
+    @Benchmark
+    open fun spreadCallLoop(): Double = run(spreadCall)
 
     @Benchmark
     open fun methodCallLoop(): Double = run(methodCall)

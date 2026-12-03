@@ -457,7 +457,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
 | `JSNumber` 包装对象分配 | 已实现特殊值（±0/NaN/±Infinity）与 [-128, 1024] 小整数缓存；解释器字面量/算术/自增/长度路径复用实例 | 值模型与 Interpreter 热路径 |
-| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments | 仅 Interpreter |
+| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments；0/1/2 参数避免 ArrayList，无 with 的标识符调用与方法调用复用读取缓存 | 仅 Interpreter |
 | 语句控制流使用 `Completion` | 保持不变 | 无 |
 | AST 遍历执行 | 新增 `Executor` 实现（指令/闭包） | Parser/AST/内建/API 不变 |
 | 属性表使用 LinkedHashMap | 普通对象静态自有数据属性增加单态读取缓存；可继续替换为更紧凑的存储或读写内联缓存 | JSObject/Interpreter 内部 |
@@ -517,7 +517,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 ### 9.2 计算型负载基准
 
-`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用、方法调用、闭包创建、混合缓存负载和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
+`ComputeBenchmark` 覆盖算术循环、数组读写、对象属性读写、函数调用（含 0/1/2/3 参数与展开参数）、方法调用、闭包创建、混合缓存负载和递归，并额外提供函数内局部变量的算术/数组负载；每个 benchmark 的一次操作都是同一棵已解析 AST 上固定 100,000 次迭代的完整执行，不包含词法/语法分析。数组和对象在 `@Setup` 中一次性创建，避免把构造成本混入循环。
 
 ```powershell
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
@@ -529,19 +529,23 @@ CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workf
 
 | 场景 | 本次 |
 |---|---:|
-| `arithmeticLoop` | 211.8 ms/op |
-| `arrayReadLoop` | 227.5 ms/op |
-| `arrayWriteLoop` | 193.3 ms/op |
-| `functionCallLoop` | 292.5 ms/op |
-| `localArithmeticLoop` | 136.5 ms/op |
-| `localArrayReadLoop` | 155.4 ms/op |
-| `localReadLoop` | 197.4 ms/op |
-| `methodCallLoop` | 285.8 ms/op |
-| `closureCreateLoop` | 215.6 ms/op |
-| `mixedLoop` | 1004.5 ms/op |
-| `objectPropertyReadLoop` | 211.5 ms/op |
-| `objectPropertyWriteLoop` | 220.4 ms/op |
-| `recursionFib`（`fib(20)`） | 27.2 ms/op |
+| `arithmeticLoop` | 203.2 ms/op |
+| `arrayReadLoop` | 223.2 ms/op |
+| `arrayWriteLoop` | 186.0 ms/op |
+| `zeroArgCallLoop` | 234.9 ms/op |
+| `oneArgCallLoop` | 247.4 ms/op |
+| `functionCallLoop`（2 参数） | 291.8 ms/op |
+| `threeArgCallLoop` | 288.0 ms/op |
+| `spreadCallLoop` | 512.9 ms/op |
+| `localArithmeticLoop` | 137.9 ms/op |
+| `localArrayReadLoop` | 161.2 ms/op |
+| `localReadLoop` | 191.0 ms/op |
+| `methodCallLoop` | 274.5 ms/op |
+| `closureCreateLoop` | 239.3 ms/op |
+| `mixedLoop` | 988.5 ms/op |
+| `objectPropertyReadLoop` | 215.3 ms/op |
+| `objectPropertyWriteLoop` | 205.6 ms/op |
+| `recursionFib`（`fib(20)`） | 25.6 ms/op |
 
 全局对象读取缓存与属性值原地更新后，全局负载对比：
 
@@ -553,7 +557,7 @@ CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workf
 | `methodCallLoop` | 290.6 ms/op | 285.8 ms/op | −1.7% |
 | `objectPropertyWriteLoop` | 225.9 ms/op | 220.4 ms/op | −2.4% |
 
-本轮本机背景负载比上一轮高约 5%，局部变量和闭包指标同步变慢，因此全局读负载的下降仍应视为正向信号；函数调用与 `fib` 的差异落在噪声范围。`mixedLoop` 在同一循环中混合全局读取、局部槽位、数组索引、对象读写、普通函数调用和方法调用，主要用于观察缓存污染与缓存未命中路径，不作为单一优化指标。
+本轮本机背景负载比上一轮高约 5%，局部变量和闭包指标同步变慢，因此全局读负载的下降仍应视为正向信号；函数调用与 `fib` 的差异落在噪声范围。`mixedLoop` 在同一循环中混合全局读取、局部槽位、数组索引、对象读写、普通函数调用和方法调用，主要用于观察缓存污染与缓存未命中路径，不作为单一优化指标。不同参数数量调用的对照显示 0/1 参数调用明显轻于 2/3 参数调用；展开调用会走迭代器收集路径，`spreadCallLoop` 仅用于守护该路径，不与普通调用直接比较。
 
 局部变量槽位读写快路径相对同一实现的槽位化前基线（阶段性优化轮次，不与上方最新表直接相减，原因见下方负载说明）：
 
