@@ -97,6 +97,20 @@ class JSArrayBuffer(
         isDetached = true
     }
 
+    /** 宿主按字节复制缓冲区中的一段数据。返回独立副本，允许在离开引擎执行线程后使用。 */
+    fun copyBytes(offset: Int, count: Int): ByteArray {
+        check(!isDetached) { "Cannot read a detached ArrayBuffer" }
+        checkBounds(offset, count)
+        return bytes.copyOfRange(offset, offset + count)
+    }
+
+    /** 在引擎执行线程将宿主字节批量写入可变缓冲区，保留缓冲区的长度和分离状态。 */
+    fun writeBytes(offset: Int, source: ByteArray) {
+        check(!isDetached && !isImmutable) { "Cannot write to a detached or immutable ArrayBuffer" }
+        checkBounds(offset, source.size)
+        source.copyInto(bytes, offset)
+    }
+
     /** 读取指定绝对下标的字节。 */
     internal fun getByte(index: Int): Byte {
         checkBounds(index, 1)

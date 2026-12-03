@@ -6,6 +6,7 @@ import com.muedsa.js.runtime.value.JSDataView
 import com.muedsa.js.runtime.value.JSError
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -77,5 +78,30 @@ class ArrayBufferResizableTest {
         assertFailsWith<IllegalArgumentException> {
             resizable.resize(9)
         }
+    }
+
+    @Test
+    fun `宿主批量读写保留偏移和长度且不会共享字节数组`() {
+        val buffer = JSArrayBuffer(null, 4, maxByteLength = 8, isResizable = true)
+        val source = byteArrayOf(1, 2, 3)
+        buffer.writeBytes(1, source)
+        source[0] = 99
+        buffer.copyBytes(1, 3)[0] = 99
+        assertContentEquals(byteArrayOf(0, 1, 2, 3), buffer.copyBytes(0, 4))
+
+        buffer.resize(2)
+        assertContentEquals(byteArrayOf(), buffer.copyBytes(2, 0))
+        assertFailsWith<IndexOutOfBoundsException> { buffer.writeBytes(2, source) }
+        assertFailsWith<IndexOutOfBoundsException> { buffer.copyBytes(Int.MAX_VALUE, 1) }
+        assertFailsWith<IndexOutOfBoundsException> { buffer.copyBytes(0, -1) }
+
+        buffer.markImmutable()
+        assertContentEquals(byteArrayOf(0, 1), buffer.copyBytes(0, 2))
+        assertFailsWith<IllegalStateException> { buffer.writeBytes(0, source) }
+
+        val detached = JSArrayBuffer(null, 0)
+        detached.detach()
+        assertFailsWith<IllegalStateException> { detached.copyBytes(0, 0) }
+        assertFailsWith<IllegalStateException> { detached.writeBytes(0, byteArrayOf()) }
     }
 }
