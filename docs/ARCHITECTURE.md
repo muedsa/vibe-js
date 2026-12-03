@@ -482,7 +482,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments；0/1/2 参数避免 ArrayList，无 with 的标识符调用与方法调用复用读取缓存 | 仅 Interpreter |
 | 语句控制流使用 `Completion` | 保持不变 | 无 |
 | AST 遍历执行 | 新增 `Executor` 实现（指令/闭包） | Parser/AST/内建/API 不变 |
-| 属性表使用 LinkedHashMap | 普通对象静态自有数据属性增加单态读取缓存；可继续替换为更紧凑的存储或读写内联缓存 | JSObject/Interpreter 内部 |
+| 属性表使用 LinkedHashMap | 普通对象静态自有数据属性增加单态读取缓存与自有可写数据属性写入缓存；访问器、Proxy、数组、TypedArray、arguments 等保留通用路径；可继续替换为更紧凑的存储或多态读写内联缓存 | JSObject/Interpreter 内部 |
 | 内建集中安装 | 已按模块拆分 | 无 |
 
 上述优化都不改变公共 API 或内建模块契约；arguments/直接 eval 标记由 Parser 预计算并存入 AST，属性读取缓存只使用 AST 内部缓存字段。涉及 Parser 预分配槽位或 Executor 的后续项会作为独立设计处理。
@@ -551,28 +551,39 @@ CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workf
 
 | 场景 | 本次 |
 |---|---:|
-| `arithmeticLoop` | 125.8 ms/op |
-| `arrayReadLoop` | 139.3 ms/op |
-| `arrayWriteLoop` | 146.2 ms/op |
-| `localUpdateLoop` | 54.3 ms/op |
-| `globalUpdateLoop` | 56.8 ms/op |
-| `compoundAssignmentLoop` | 131.5 ms/op |
-| `zeroArgCallLoop` | 160.1 ms/op |
-| `oneArgCallLoop` | 169.4 ms/op |
-| `functionCallLoop`（2 参数） | 186.5 ms/op |
-| `threeArgCallLoop` | 216.1 ms/op |
-| `spreadCallLoop` | 448.5 ms/op |
-| `localArithmeticLoop` | 121.0 ms/op |
-| `localArrayReadLoop` | 140.2 ms/op |
-| `localReadLoop` | 179.9 ms/op |
-| `methodCallLoop` | 182.6 ms/op |
-| `closureCreateLoop` | 165.5 ms/op |
-| `mixedLoop` | 927.7 ms/op |
-| `objectPropertyReadLoop` | 132.9 ms/op |
-| `objectPropertyWriteLoop` | 180.9 ms/op |
-| `recursionFib`（`fib(20)`） | 23.9 ms/op |
+| `arithmeticLoop` | 126.9 ms/op |
+| `arrayReadLoop` | 143.2 ms/op |
+| `arrayWriteLoop` | 141.3 ms/op |
+| `localUpdateLoop` | 54.4 ms/op |
+| `globalUpdateLoop` | 56.2 ms/op |
+| `compoundAssignmentLoop` | 128.4 ms/op |
+| `zeroArgCallLoop` | 164.6 ms/op |
+| `oneArgCallLoop` | 174.7 ms/op |
+| `functionCallLoop`（2 参数） | 184.6 ms/op |
+| `threeArgCallLoop` | 214.1 ms/op |
+| `spreadCallLoop` | 442.5 ms/op |
+| `localArithmeticLoop` | 120.0 ms/op |
+| `localArrayReadLoop` | 140.1 ms/op |
+| `localReadLoop` | 176.7 ms/op |
+| `methodCallLoop` | 187.8 ms/op |
+| `closureCreateLoop` | 167.9 ms/op |
+| `mixedLoop` | 858.7 ms/op |
+| `objectPropertyReadLoop` | 130.4 ms/op |
+| `objectPropertyWriteLoop` | 124.5 ms/op |
+| `recursionFib`（`fib(20)`） | 23.7 ms/op |
 
-相对 2026-12-02 稳定基线，本轮环境槽位存储与标识符更新/复合赋值缓存的同环境对比：
+属性写缓存前后（同机同环境，2026-12-03）：
+
+| 场景 | 缓存前 | 缓存后 | 变化 |
+|---|---:|---:|---:|
+| `objectPropertyWriteLoop` | 180.9 ms/op | 124.5 ms/op | −31.2% |
+| `mixedLoop` | 927.7 ms/op | 858.7 ms/op | −7.4% |
+| `objectPropertyReadLoop` | 132.9 ms/op | 130.4 ms/op | −1.9% |
+| `functionCallLoop` | 186.5 ms/op | 184.6 ms/op | −1.0% |
+
+写缓存只作用于普通对象的静态自有可写数据属性；访问器、只读属性、Proxy、数组、TypedArray、arguments 和计算属性仍走通用路径。`objectPropertyWriteLoop` 的下降来自跳过重复的描述符/可写性/原型链检查，`mixedLoop` 也包含该属性写入；其他指标基本在噪声范围。当前同时把普通对象属性写缓存纳入后续可扩展的多态读写缓存方向。
+
+相对 2026-12-02 稳定基线，环境槽位存储与标识符更新/复合赋值缓存阶段的同环境对比：
 
 | 场景 | 12-02 | 12-03 | 变化 |
 |---|---:|---:|---:|
@@ -635,7 +646,7 @@ CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workf
 | `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
 | `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；本轮又为 `++/--`、复合赋值和顶层全局标识符复用绑定/写入缓存，并把环境存储改为按需槽位数组、移除重复的绑定 Map，小作用域不再为每个函数分配 HashMap。函数调用提升来自 Parser 预计算的 arguments / 直接 eval 标记与简单函数单环境、直接参数绑定快路径，环境分配减少也同步降低了调用和闭包成本；对象属性提升来自普通对象静态自有数据属性的单态读取缓存（Proxy、数组、TypedArray、模块命名空间不缓存），全局脚本标识符还会缓存全局对象自有数据属性；已有可写数据属性的值更新复用原描述符，避免每次赋值都递增结构版本。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。当前仍是运行时槽位缓存，Parser 预分配槽位、扁平闭包、函数帧压缩和对象属性写缓存可作为下一步。
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；本轮又为 `++/--`、复合赋值和顶层全局标识符复用绑定/写入缓存，并把环境存储改为按需槽位数组、移除重复的绑定 Map，小作用域不再为每个函数分配 HashMap。函数调用提升来自 Parser 预计算的 arguments / 直接 eval 标记与简单函数单环境、直接参数绑定快路径，环境分配减少也同步降低了调用和闭包成本；对象属性提升来自普通对象静态自有数据属性的单态读取缓存与自有可写数据属性写入缓存（访问器、Proxy、数组、TypedArray、arguments 和计算属性保留通用路径），全局脚本标识符还会缓存全局对象自有数据属性；已有可写数据属性的值更新复用原描述符，避免每次赋值都递增结构版本。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。当前仍是运行时槽位缓存，Parser 预分配槽位、扁平闭包、函数帧压缩和多态属性缓存可作为下一步。
 
 ## 10. 阶段状态
 

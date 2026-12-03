@@ -6743,6 +6743,7 @@ class Interpreter(
                                 }
                             }
                         }
+                        if (writeStaticOwnDataMember(target, base, value) == true) return value
                         putV(base, key(), value, currentFrame.strict)
                         value
                     }
@@ -6756,6 +6757,7 @@ class Interpreter(
                             current
                         } else {
                             val value = evaluate(expression.value)
+                            if (writeStaticOwnDataMember(target, base, value) == true) return value
                             putV(base, key(), value, currentFrame.strict)
                             value
                         }
@@ -6768,6 +6770,7 @@ class Interpreter(
                         val current = getV(base, key())
                         val right = evaluate(expression.value)
                         val result = applyBinary(operator.dropLast(1), current, right)
+                        if (writeStaticOwnDataMember(target, base, result) == true) return result
                         putV(base, key(), result, currentFrame.strict)
                         result
                     }
@@ -8211,6 +8214,45 @@ class Interpreter(
         }
         expression.inlineCache = null
         return null
+    }
+
+    /**
+     * 静态成员的自有可写数据属性写入快路径。
+     *
+     * 只在普通对象、自有数据属性且可写时直接写值；访问器、只读属性、Proxy、
+     * 数组/TypedArray/arguments 等有专属语义的对象返回 null，由通用 putV 处理。
+     * 写入不改变属性结构，因此复用读取缓存中的描述符不会使版本失效。
+     */
+    private fun writeStaticOwnDataMember(
+        expression: MemberExpr,
+        base: JSValue,
+        value: JSValue,
+    ): Boolean? {
+        if (expression.computed) return null
+        val name = (expression.property as? Identifier)?.name ?: return null
+        val objectValue = base as? JSObject ?: return null
+        if (!objectValue.cachesOwnDataProperties || objectValue is JSArguments) return null
+        val cached = expression.inlineCache as? PropertyReadCache
+        if (cached != null &&
+            cached.objectValue === objectValue &&
+            cached.version == objectValue.propertyVersion
+        ) {
+            if (!cached.descriptor.isData || !cached.descriptor.writable) return null
+            objectValue.setOwnDataValue(PropertyKey.Str(name), value)
+            return true
+        }
+        val descriptor = objectValue.getOwnProperty(PropertyKey.Str(name))
+        if (descriptor == null || !descriptor.isData || !descriptor.writable) {
+            expression.inlineCache = null
+            return null
+        }
+        expression.inlineCache = PropertyReadCache(
+            objectValue = objectValue,
+            version = objectValue.propertyVersion,
+            descriptor = descriptor,
+        )
+        objectValue.setOwnDataValue(PropertyKey.Str(name), value)
+        return true
     }
 
     /**
