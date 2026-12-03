@@ -1,0 +1,103 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      benchmark_filter:
+        description: "Gradle benchmark filter (for example ComputeBenchmark)"
+        required: true
+        default: "ComputeBenchmark"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  jvm-benchmark:
+    name: JVM benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BENCHMARK_FILTER: ${{ inputs.benchmark_filter }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v6
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+
+    - name: Grant execute permission for gradlew
+      run: chmod +x gradlew
+
+    # 基准不使用 Gradle daemon，避免上一次构建的堆和编译缓存影响测量。
+    - name: Run JVM benchmark
+      run: |
+        ./gradlew --no-daemon :vibe-js-core:jvmBenchmarkBenchmark \
+          -PbenchmarkFilter="$BENCHMARK_FILTER" \
+          --console=plain
+
+    - name: Write benchmark summary
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        summary="${GITHUB_STEP_SUMMARY}"
+        {
+          echo "## JVM benchmark"
+          echo ""
+          printf -- '- Commit: `%s`\n' "${GITHUB_SHA}"
+          printf -- '- Runner: `%s` (`%s`)\n' "${RUNNER_NAME}" "${RUNNER_OS}"
+          printf -- '- Filter: `%s`\n' "${BENCHMARK_FILTER}"
+          printf -- '- Run: [%s](%s/%s/actions/runs/%s)\n' \
+            "${GITHUB_RUN_ID}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${GITHUB_RUN_ID}"
+          echo ""
+        } >> "${summary}"
+
+        environment_report="vibe-js-core/build/reports/benchmarks/environment.md"
+        if [[ -f "${environment_report}" ]]; then
+          {
+            echo "### Environment"
+            echo '```text'
+            cat "${environment_report}"
+            echo '```'
+            echo ""
+          } >> "${summary}"
+        fi
+
+        json_report=""
+        if [[ -d vibe-js-core/build/reports/benchmarks ]]; then
+          json_report="$(find vibe-js-core/build/reports/benchmarks -type f -name 'jvmBenchmark.json' -print | sort | tail -n 1)"
+        fi
+        if [[ -z "${json_report}" ]]; then
+          {
+            echo "### Result"
+            echo ""
+            echo "未找到 \`jvmBenchmark.json\`，基准任务可能未生成报告。"
+          } >> "${summary}"
+          echo "::error::Benchmark JSON report not found"
+          exit 1
+        fi
+
+        {
+          echo "### Results"
+          echo ""
+          python3 .github/scripts/benchmark_summary.py "${json_report}"
+          echo ""
+          printf 'Raw JSON: `%s`\n' "${json_report}"
+        } >> "${summary}"
+
+    - name: Upload benchmark reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: jvm-benchmark-${{ github.run_id }}
+        path: |
+          vibe-js-core/build/reports/benchmarks/
+        retention-days: 30

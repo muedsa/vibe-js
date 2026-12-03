@@ -523,6 +523,8 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ComputeBenchmark
 ```
 
+CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workflow_dispatch` 指定 benchmark filter，运行结果会写入 GitHub Actions Step Summary，并上传 `vibe-js-core/build/reports/benchmarks/` 制品。GitHub-hosted runner 是每次新建的共享 VM（公共仓库标准配置通常为 4 vCPU / 16 GB，私有仓库规格不同），能避免本地应用和 Gradle daemon 的干扰，但 CPU 型号、频率、邻居负载并不固定，绝对值不能直接和本机结果比较，只适合趋势观察和大范围回归；细粒度性能判断仍使用同一台安静机器上的 A/B 复测。
+
 2026-12-02 最终安静复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；关闭多余应用与 Gradle/Kotlin daemon，使用 `--no-daemon`；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）。本表作为后续复测基准：
 
 | 场景 | 本次 |
