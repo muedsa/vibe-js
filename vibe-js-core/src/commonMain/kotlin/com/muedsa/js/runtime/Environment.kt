@@ -108,61 +108,94 @@ open class DeclarativeEnvironment(
     val isCatchEnvironment: Boolean = false,
 ) : Environment(parent) {
 
-    private val bindings: MutableMap<String, Binding> = LinkedHashMap()
-
     /**
      * 绑定的稳定槽位表，供解释器按 (environment depth, slot) 直接访问。
      *
-     * name -> slot 映射只在声明/删除时更新；槽位下标一旦分配就不复用给其它名字，
+     * 小作用域使用线性名字查找，避免每个函数作用域都分配 name -> slot 的 HashMap；
+     * 槽位达到阈值后才建立索引。槽位下标一旦分配就不复用给其它名字，
      * 因此标识符缓存可以通过名字校验安全失效。
      */
-    private val slotNames = ArrayList<String>()
-    private val slotBindings = ArrayList<Binding?>()
-    private val slotByName = HashMap<String, Int>()
+    private var slotNames: ArrayList<String>? = null
+    private var slotBindings: ArrayList<Binding?>? = null
+    private var slotByName: HashMap<String, Int>? = null
 
     /** 绑定结构版本；新增/删除/替换绑定时递增，供标识符缓存失效。 */
     internal var version: Int = 0
         private set
 
+    private fun findSlot(name: String): Int? {
+        val index = slotByName
+        if (index != null) return index[name]
+        val names = slotNames ?: return null
+        for (slot in names.indices) {
+            if (names[slot] == name) return slot
+        }
+        return null
+    }
+
+    private fun bindingForName(name: String): Binding? {
+        val slot = findSlot(name) ?: return null
+        return slotBindings?.get(slot)
+    }
+
     private fun putBinding(name: String, binding: Binding): Binding {
-        bindings[name] = binding
-        val existing = slotByName[name]
+        var names = slotNames
+        var bindings = slotBindings
+        if (names == null || bindings == null) {
+            names = ArrayList()
+            bindings = ArrayList()
+            slotNames = names
+            slotBindings = bindings
+        }
+        val existing = findSlot(name)
         if (existing == null) {
-            val slot = slotBindings.size
-            slotByName[name] = slot
-            slotNames.add(name)
-            slotBindings.add(binding)
+            val slot = bindings.size
+            names.add(name)
+            bindings.add(binding)
+            slotByName?.put(name, slot)
+            if (slotByName == null && names.size >= SLOT_INDEX_THRESHOLD) {
+                ensureSlotIndex(names)
+            }
         } else {
-            slotBindings[existing] = binding
+            bindings[existing] = binding
         }
         version++
         return binding
     }
 
-    internal fun ownBinding(name: String): Binding? = bindings[name]
+    private fun ensureSlotIndex(names: ArrayList<String>) {
+        if (slotByName != null) return
+        val index = HashMap<String, Int>(names.size * 2)
+        for (slot in names.indices) {
+            index[names[slot]] = slot
+        }
+        slotByName = index
+    }
 
-    internal fun slotIndex(name: String): Int? = slotByName[name]
+    internal fun ownBinding(name: String): Binding? = bindingForName(name)
+
+    internal fun slotIndex(name: String): Int? = findSlot(name)
 
     internal fun bindingAtSlot(slot: Int, name: String): Binding? {
-        if (slot < 0 || slot >= slotBindings.size) return null
-        if (slotNames[slot] != name) return null
-        return slotBindings[slot]
+        val bindings = slotBindings ?: return null
+        if (slot < 0 || slot >= bindings.size) return null
+        if (slotNames!![slot] != name) return null
+        return bindings[slot]
     }
 
     private fun removeBinding(name: String) {
-        bindings.remove(name)
-        val slot = slotByName[name] ?: return
-        slotBindings[slot] = null
+        val slot = findSlot(name) ?: return
+        slotBindings?.set(slot, null)
         version++
     }
 
     override suspend fun hasBinding(name: String): Boolean =
-        bindings.containsKey(name) || super.hasBinding(name)
+        bindingForName(name) != null || super.hasBinding(name)
 
-    override suspend fun hasOwnBinding(name: String): Boolean = bindings.containsKey(name)
+    override suspend fun hasOwnBinding(name: String): Boolean = bindingForName(name) != null
 
     override suspend fun getBinding(name: String): JSValue? {
-        val binding = bindings[name]
+        val binding = bindingForName(name)
         if (binding != null) {
             if (!binding.initialized) {
                 throw JSException(JSError("ReferenceError", "Cannot access '$name' before initialization"))
@@ -173,7 +206,7 @@ open class DeclarativeEnvironment(
     }
 
     override suspend fun setBinding(name: String, value: JSValue, strict: Boolean): Boolean {
-        val binding = bindings[name]
+        val binding = bindingForName(name)
         if (binding != null) {
             if (!binding.initialized) {
                 throw JSException(JSError("ReferenceError", "Cannot access '$name' before initialization"))
@@ -192,7 +225,7 @@ open class DeclarativeEnvironment(
     }
 
     override fun createVarBinding(name: String, value: JSValue) {
-        val existing = bindings[name]
+        val existing = bindingForName(name)
         if (existing == null) {
             putBinding(name, Binding(value, mutable = true))
         } else if (existing.mutable) {
@@ -202,14 +235,14 @@ open class DeclarativeEnvironment(
     }
 
     override fun ensureVarBinding(name: String) {
-        if (!bindings.containsKey(name)) {
+        if (bindingForName(name) == null) {
             putBinding(name, Binding(JSUndefined, mutable = true))
         }
     }
 
     /** 新建可删除的 var 绑定（仅供 sloppy eval 的 VariableEnvironment 使用）。 */
     fun createDeletableVarBinding(name: String, value: JSValue) {
-        val existing = bindings[name]
+        val existing = bindingForName(name)
         if (existing == null) {
             putBinding(name, Binding(value, mutable = true, deletable = true))
         } else if (existing.mutable) {
@@ -219,14 +252,14 @@ open class DeclarativeEnvironment(
 
     /** 确保可删除 var 绑定存在（初始化为 undefined），不覆盖已有绑定。 */
     fun ensureDeletableVarBinding(name: String) {
-        if (!bindings.containsKey(name)) {
+        if (bindingForName(name) == null) {
             putBinding(name, Binding(JSUndefined, mutable = true, deletable = true))
         }
     }
 
     /** 删除绑定：仅可删除绑定会被移除；返回是否成功删除。 */
     override fun deleteBinding(name: String): Boolean {
-        val binding = bindings[name]
+        val binding = bindingForName(name)
         if (binding == null) return parent?.deleteBinding(name) ?: false
         if (!binding.deletable) return false
         removeBinding(name)
@@ -234,14 +267,14 @@ open class DeclarativeEnvironment(
     }
 
     override fun createLetBinding(name: String, value: JSValue) {
-        if (bindings.containsKey(name)) {
+        if (bindingForName(name) != null) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
         putBinding(name, Binding(value, mutable = true, lexical = true))
     }
 
     override fun createConstBinding(name: String, value: JSValue) {
-        if (bindings.containsKey(name)) {
+        if (bindingForName(name) != null) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
         putBinding(name, Binding(value, mutable = false, lexical = true, strict = true))
@@ -249,7 +282,7 @@ open class DeclarativeEnvironment(
 
     /** 具名函数表达式的名字绑定：非严格不可变绑定（规范 CreateImmutableBinding(name, false)）。 */
     fun createFunctionNameBinding(name: String, value: JSValue) {
-        if (bindings.containsKey(name)) {
+        if (bindingForName(name) != null) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
         putBinding(name, Binding(value, mutable = false))
@@ -257,7 +290,7 @@ open class DeclarativeEnvironment(
 
     /** 创建未初始化的 let 绑定，用于 TDZ 期间的访问检查。 */
     fun declareUninitialized(name: String) {
-        if (!bindings.containsKey(name)) {
+        if (bindingForName(name) == null) {
             putBinding(name, Binding(JSUndefined, mutable = true, initialized = false))
         }
     }
@@ -268,7 +301,7 @@ open class DeclarativeEnvironment(
      * 作用域内重复声明词法绑定属于语法错误。
      */
     fun declareLexical(name: String, mutable: Boolean) {
-        if (bindings.containsKey(name)) {
+        if (bindingForName(name) != null) {
             throw JSException(JSError("SyntaxError", "Identifier '$name' has already been declared"))
         }
         putBinding(
@@ -284,7 +317,7 @@ open class DeclarativeEnvironment(
     }
 
     /** 当前作用域是否存在尚未初始化的绑定。 */
-    fun hasUninitializedLocal(name: String): Boolean = bindings[name]?.initialized == false
+    fun hasUninitializedLocal(name: String): Boolean = bindingForName(name)?.initialized == false
 
     /**
      * 非挂起地读取当前作用域的本地绑定值。
@@ -293,7 +326,7 @@ open class DeclarativeEnvironment(
      * 模块内部使用，仍保留 TDZ 的 ReferenceError。
      */
     internal fun getLocalBindingValue(name: String): JSValue? {
-        val binding = bindings[name] ?: return null
+        val binding = bindingForName(name) ?: return null
         if (!binding.initialized) {
             throw JSException(JSError("ReferenceError", "Cannot access '$name' before initialization"))
         }
@@ -301,22 +334,29 @@ open class DeclarativeEnvironment(
     }
 
     /** 当前作用域是否存在同名词法绑定（let/const/class）。 */
-    fun hasOwnLexicalBinding(name: String): Boolean = bindings[name]?.lexical == true
+    fun hasOwnLexicalBinding(name: String): Boolean = bindingForName(name)?.lexical == true
 
     /** 当前作用域的全体词法绑定名（GlobalDeclarationInstantiation 冲突检查使用）。 */
-    fun ownLexicalNames(): Set<String> =
-        bindings.entries.filter { it.value.lexical }.mapTo(LinkedHashSet()) { it.key }
+    fun ownLexicalNames(): Set<String> {
+        val names = slotNames ?: return emptySet()
+        val bindings = slotBindings ?: return emptySet()
+        val result = LinkedHashSet<String>()
+        for (slot in names.indices) {
+            if (bindings[slot]?.lexical == true) result.add(names[slot])
+        }
+        return result
+    }
 
     /** 初始化通过 [declareLexical] 预声明的绑定。 */
     fun initializeLexical(name: String, value: JSValue) {
-        val binding = bindings[name] ?: return
+        val binding = bindingForName(name) ?: return
         binding.value = value
         binding.initialized = true
     }
 
     /** 初始化之前通过 [declareUninitialized] 创建的绑定。 */
     fun initializeBinding(name: String, value: JSValue) {
-        val binding = bindings[name]
+        val binding = bindingForName(name)
         if (binding != null) {
             binding.value = value
             binding.initialized = true
@@ -326,7 +366,11 @@ open class DeclarativeEnvironment(
     }
 
     /** 当前作用域是否已有同名绑定。 */
-    fun hasLocal(name: String): Boolean = bindings.containsKey(name)
+    fun hasLocal(name: String): Boolean = bindingForName(name) != null
+
+    private companion object {
+        const val SLOT_INDEX_THRESHOLD = 8
+    }
 }
 
 /**

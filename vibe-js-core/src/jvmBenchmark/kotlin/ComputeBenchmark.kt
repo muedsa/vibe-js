@@ -28,7 +28,8 @@ import kotlinx.coroutines.runBlocking
  * 循环体只测量属性读取、数组索引、函数调用和递归本身。
  *
  * 同时提供顶层脚本与函数内局部变量两组算术/数组负载、不同参数数量的调用、
- * 方法调用、闭包创建和混合缓存负载，用于观察槽位化、函数调用快路径与属性/全局读取缓存的效果。
+ * 标识符更新/复合赋值、方法调用、闭包创建和混合缓存负载，用于观察槽位化、
+ * 函数调用快路径与属性/全局读取缓存的效果。
  * 规模取 100,000 次循环；这是本机单次操作约几十到几百毫秒的量级，既能拉开
  * 解释器固定开销，也不会让单个 benchmark 过长。
  */
@@ -48,6 +49,9 @@ open class ComputeBenchmark {
     private lateinit var arithmetic: Program
     private lateinit var localArithmetic: Program
     private lateinit var localReads: Program
+    private lateinit var localUpdate: Program
+    private lateinit var globalUpdate: Program
+    private lateinit var compoundAssignment: Program
     private lateinit var arrayRead: Program
     private lateinit var localArrayRead: Program
     private lateinit var arrayWrite: Program
@@ -153,6 +157,37 @@ open class ComputeBenchmark {
                 sum = sum + a + b + c + d;
               }
               return sum;
+            })();
+            """.trimIndent(),
+        )
+        localUpdate = engine.parse(
+            """
+            (function () {
+              var value = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                value++;
+              }
+              return value;
+            })();
+            """.trimIndent(),
+        )
+        globalUpdate = engine.parse(
+            """
+            var value = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              value++;
+            }
+            value;
+            """.trimIndent(),
+        )
+        compoundAssignment = engine.parse(
+            """
+            (function () {
+              var total = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                total += index;
+              }
+              return total;
             })();
             """.trimIndent(),
         )
@@ -308,6 +343,15 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun localReadLoop(): Double = run(localReads)
+
+    @Benchmark
+    open fun localUpdateLoop(): Double = run(localUpdate)
+
+    @Benchmark
+    open fun globalUpdateLoop(): Double = run(globalUpdate)
+
+    @Benchmark
+    open fun compoundAssignmentLoop(): Double = run(compoundAssignment)
 
     @Benchmark
     open fun arrayReadLoop(): Double = run(arrayRead)

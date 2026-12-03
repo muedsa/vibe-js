@@ -25,6 +25,9 @@ class Identifier(
 
     /** 全局对象自有数据属性读取缓存；仅全局脚本环境使用。 */
     internal var globalReadCache: Any? = null
+
+    /** 全局对象自有可写数据属性写入缓存；仅顶层脚本标识符使用。 */
+    internal var globalWriteCache: Any? = null
 }
 
 /** 数字字面量。 */
