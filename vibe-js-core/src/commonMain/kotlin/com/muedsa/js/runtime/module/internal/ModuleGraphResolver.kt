@@ -19,6 +19,8 @@ import com.muedsa.js.runtime.module.ModuleLinkException
 import com.muedsa.js.runtime.module.ModuleProvider
 import com.muedsa.js.runtime.module.ModuleRequest
 import com.muedsa.js.runtime.module.ModuleSource
+import com.muedsa.js.runtime.module.ModuleTimingPhase
+import com.muedsa.js.runtime.module.ModuleTimingSession
 import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSBoolean
 import com.muedsa.js.runtime.value.JSNull
@@ -50,6 +52,9 @@ internal class ModuleGraphResolver(
     private val records = LinkedHashMap<String, ModuleRecord>()
     private val requestCache = HashMap<RequestKey, ModuleRecord>()
     private var totalSourceLength: Long = 0
+
+    /** 入口图加载期间启用；动态 import 加载不进入该会话，首版计入求值总时长。 */
+    internal var timingSession: ModuleTimingSession? = null
 
     suspend fun load(entry: ModuleSource, provider: ModuleProvider): ModuleGraph {
         currentCoroutineContext().ensureActive()
@@ -416,17 +421,39 @@ internal class ModuleGraphResolver(
 
     private fun parse(source: ModuleSource): com.muedsa.js.ast.ModuleProgram {
         try {
-            val tokens = Lexer(
-                source.source,
-                maxNestingDepth = limits.maxNestingDepth,
-                moduleContext = true,
-            ).tokenize()
-            return Parser(
-                tokens,
-                source = source.source,
-                maxNestingDepth = limits.maxNestingDepth,
-                maxAstNodes = limits.maxAstNodes,
-            ).parseModule(SourceInfo(source.sourceName))
+            val lexStart = timingSession?.start()
+            val tokens = try {
+                Lexer(
+                    source.source,
+                    maxNestingDepth = limits.maxNestingDepth,
+                    moduleContext = true,
+                ).tokenize()
+            } finally {
+                timingSession?.record(
+                    phase = ModuleTimingPhase.LEX,
+                    start = lexStart,
+                    moduleId = source.id,
+                    sourceName = source.sourceName,
+                    sourceLength = source.source.length,
+                )
+            }
+            val parseStart = timingSession?.start()
+            return try {
+                Parser(
+                    tokens,
+                    source = source.source,
+                    maxNestingDepth = limits.maxNestingDepth,
+                    maxAstNodes = limits.maxAstNodes,
+                ).parseModule(SourceInfo(source.sourceName))
+            } finally {
+                timingSession?.record(
+                    phase = ModuleTimingPhase.PARSE,
+                    start = parseStart,
+                    moduleId = source.id,
+                    sourceName = source.sourceName,
+                    sourceLength = source.source.length,
+                )
+            }
         } catch (error: ParseException) {
             throw ParseException(
                 message = error.detail,

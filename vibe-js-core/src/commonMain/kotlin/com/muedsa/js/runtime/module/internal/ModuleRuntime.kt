@@ -8,6 +8,8 @@ import com.muedsa.js.runtime.module.ExperimentalModuleApi
 import com.muedsa.js.runtime.module.ModuleProvider
 import com.muedsa.js.runtime.module.ModuleRequest
 import com.muedsa.js.runtime.module.ModuleSource
+import com.muedsa.js.runtime.module.ModuleTimingPhase
+import com.muedsa.js.runtime.module.ModuleTimingSession
 import com.muedsa.js.runtime.value.JSObject
 
 /**
@@ -19,10 +21,26 @@ import com.muedsa.js.runtime.value.JSObject
 internal class ModuleRuntime(
     private val provider: ModuleProvider,
     private val limits: EngineLimits,
+    private val timings: ModuleTimingSession? = null,
 ) {
     private val resolver = ModuleGraphResolver(limits, this)
 
-    suspend fun loadEntry(entry: ModuleSource): ModuleGraph = resolver.load(entry, provider)
+    suspend fun loadEntry(entry: ModuleSource): ModuleGraph {
+        val start = timings?.start()
+        resolver.timingSession = timings
+        try {
+            return resolver.load(entry, provider)
+        } finally {
+            resolver.timingSession = null
+            timings?.record(
+                phase = ModuleTimingPhase.LOAD_GRAPH,
+                start = start,
+                moduleId = entry.id,
+                sourceName = entry.sourceName,
+                sourceLength = entry.source.length,
+            )
+        }
+    }
 
     suspend fun loadEntry(entrySpecifier: String): ModuleGraph = resolver.load(entrySpecifier, provider)
 

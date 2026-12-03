@@ -13,6 +13,9 @@ import com.muedsa.js.runtime.module.ExperimentalModuleApi
 import com.muedsa.js.runtime.module.ModuleLinkException
 import com.muedsa.js.runtime.module.ModuleProvider
 import com.muedsa.js.runtime.module.ModuleSource
+import com.muedsa.js.runtime.module.ModuleTimingCollector
+import com.muedsa.js.runtime.module.ModuleTimingPhase
+import com.muedsa.js.runtime.module.ModuleTimingSession
 import com.muedsa.js.runtime.module.internal.ModuleEvaluator
 import com.muedsa.js.runtime.module.internal.ModuleGraph
 import com.muedsa.js.runtime.module.internal.ModuleLinker
@@ -252,12 +255,33 @@ class Engine(
     suspend fun runModule(
         entry: ModuleSource,
         provider: ModuleProvider = EmptyModuleProvider,
+    ): JSObject = runModuleInternal(entry, provider, timings = null)
+
+    /**
+     * 执行模块并采集阶段耗时。
+     *
+     * [timings] 由调用方为本次运行创建，结束后通过 `snapshot()` 读取；异常仍沿原路径
+     * 传播。未提供采集器时不会读取单调时钟。
+     */
+    @ExperimentalModuleApi
+    suspend fun runModule(
+        entry: ModuleSource,
+        provider: ModuleProvider,
+        timings: ModuleTimingCollector,
+    ): JSObject = runModuleInternal(entry, provider, timings)
+
+    @OptIn(ExperimentalModuleApi::class)
+    private suspend fun runModuleInternal(
+        entry: ModuleSource,
+        provider: ModuleProvider,
+        timings: ModuleTimingCollector?,
     ): JSObject {
         currentCoroutineContext().ensureActive()
         eventLoop.ensureOpen()
-        val runtime = ModuleRuntime(provider, limits)
+        val timingSession = timings?.let { ModuleTimingSession(it, host.monotonicClock) }
+        val runtime = ModuleRuntime(provider, limits, timingSession)
         val graph = runtime.loadEntry(entry)
-        return executeModuleGraph(graph, runtime)
+        return executeModuleGraph(graph, runtime, timingSession)
     }
 
     /** 从入口说明符加载并执行模块图。 */
@@ -274,8 +298,17 @@ class Engine(
     }
 
     @OptIn(ExperimentalModuleApi::class)
-    private suspend fun executeModuleGraph(graph: ModuleGraph, runtime: ModuleRuntime): JSObject {
-        ModuleLinker.link(graph)
+    private suspend fun executeModuleGraph(
+        graph: ModuleGraph,
+        runtime: ModuleRuntime,
+        timingSession: ModuleTimingSession? = null,
+    ): JSObject {
+        val linkStart = timingSession?.start()
+        try {
+            ModuleLinker.link(graph)
+        } finally {
+            timingSession?.record(ModuleTimingPhase.LINK, linkStart)
+        }
         val previousModuleRuntime = interpreter.moduleRuntime
         interpreter.moduleRuntime = runtime
         try {
@@ -288,8 +321,13 @@ class Engine(
                     var aborted = false
                     try {
                         try {
-                            ModuleEvaluator(interpreter).evaluate(graph).also {
-                                budget.ensureAvailable()
+                            val evaluationStart = timingSession?.start()
+                            try {
+                                ModuleEvaluator(interpreter).evaluate(graph).also {
+                                    budget.ensureAvailable()
+                                }
+                            } finally {
+                                timingSession?.record(ModuleTimingPhase.EVALUATE, evaluationStart)
                             }
                         } catch (error: CancellationException) {
                             aborted = true
@@ -298,7 +336,17 @@ class Engine(
                             aborted = true
                             throw error
                         } finally {
-                            if (!aborted) eventLoop.drainMicrotasks()
+                            if (!aborted) {
+                                val drainStart = timingSession?.start()
+                                try {
+                                    eventLoop.drainMicrotasks()
+                                } finally {
+                                    timingSession?.record(
+                                        ModuleTimingPhase.DRAIN_MICROTASKS,
+                                        drainStart,
+                                    )
+                                }
+                            }
                         }
                     } catch (error: CancellationException) {
                         eventLoop.discardPendingMicrotasks()

@@ -100,6 +100,28 @@ Lexer ──► Parser ──► AST (Program / ModuleProgram)
 7. `moduleContext` 会传播到模板字符串 `${...}` 的子解析器与子词法器，保证模块语境在嵌套表达式里一致；
 8. 当前执行模型：`Engine.runModule`（实验性，需 opt-in）加载 Provider 模块图、链接、建模块环境/namespace 并异步求值，返回入口 namespace。模块求值帧 `this = undefined`、严格模式；动态 `import()` 在模块内通过异步任务加载/链接/求值并返回 Promise，`import.meta.resolve` 委托 Provider；TLA 仅在 Module goal 支持，异步入口使用 `EventLoop.runAsyncTask`，设计见 [TLA_DESIGN.md](TLA_DESIGN.md)。
 
+### 4.2 模块阶段计时
+
+`Engine.runModule(entry, provider, timings)` 提供实验性阶段计时。调用方创建 `ModuleTimingCollector`，运行结束后读取 `snapshot()`；不传采集器时引擎不会读取单调时钟。
+
+记录阶段：
+
+- `LOAD_GRAPH`：入口依赖发现、Provider 读取与解析总时长
+- `LEX` / `PARSE`：按模块分别记录词法与语法解析
+- `LINK`：静态链接
+- `EVALUATE`：顶层求值及等待顶层 `await`
+- `DRAIN_MICROTASKS`：求值后的微任务清空
+
+`LEX` / `PARSE` 是 `LOAD_GRAPH` 的子阶段，汇总时不能重复相加。每段都在 `finally` 记录，因此语法错误、执行超限和取消也能看到已进入的阶段；动态 `import()` 首版计入 `EVALUATE`，不单独拆分。
+
+```kotlin
+val timings = ModuleTimingCollector()
+engine.runModule(entry, provider, timings)
+timings.snapshot().forEach { timing ->
+    println("${timing.phase}: ${timing.elapsedMs} ms (${timing.moduleId})")
+}
+```
+
 已知限制：`export using` 尚未覆盖；脚本目标支持动态 `import()` / `import.source()`（需宿主 Provider），静态 import/export 仍拒绝；同一说明符带不同导入属性会被解析器拒绝；source-phase-imports 已完整接入，TLA 设计见 [TLA_DESIGN.md](TLA_DESIGN.md)。
 
 ## 5. 作用域模型
