@@ -479,7 +479,7 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 | 无词法声明的块/函数体、无词法循环头的 `for`/try/catch/finally 复用外层环境 | 已实现（Parser 预计算 `BlockStatement.requiresEnvironment`；箭头表达式体复用 var 环境） | 仅 Parser 与 Interpreter |
 | 资源释放作用域仅在语句列表直接含 `using` 时创建 | 已实现（Parser 预计算 `hasUsingDeclaration`，普通块/函数体/循环不再分配 `DisposalScope`） | 仅 Parser 与 Interpreter |
 | `JSNumber` 包装对象分配 | 已实现特殊值（±0/NaN/±Infinity）与 [-128, 1024] 小整数缓存；解释器字面量/算术/自增/长度路径复用实例 | 值模型与 Interpreter 热路径 |
-| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments；0/1/2 参数避免 ArrayList，无 with 的标识符调用与方法调用复用读取缓存 | 仅 Interpreter |
+| 每次函数调用执行预计算的 hoist 列表 | 已避免 AST 全量扫描；简单函数使用单环境、直接参数绑定并跳过未使用的 arguments；0/1/2 参数避免 ArrayList，无参数简单函数复用闭包环境，用户函数调用只检查一次执行预算；无 with 的标识符调用与方法调用复用读取缓存 | 仅 Interpreter |
 | 语句控制流使用 `Completion` | 保持不变 | 无 |
 | AST 遍历执行 | 新增 `Executor` 实现（指令/闭包） | Parser/AST/内建/API 不变 |
 | 属性表使用 LinkedHashMap | 普通对象静态自有数据属性增加单态读取缓存与自有可写数据属性写入缓存；访问器、Proxy、数组、TypedArray、arguments 等保留通用路径；可继续替换为更紧凑的存储或多态读写内联缓存 | JSObject/Interpreter 内部 |
@@ -547,30 +547,44 @@ capability 的队列项，由单一驱动协程按 FIFO 串行恢复函数体：
 
 CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workflow_dispatch` 指定 benchmark filter，运行结果会写入 GitHub Actions Step Summary，并上传 `vibe-js-core/build/reports/benchmarks/` 制品。GitHub-hosted runner 是每次新建的共享 VM（公共仓库标准配置通常为 4 vCPU / 16 GB，私有仓库规格不同），能避免本地应用和 Gradle daemon 的干扰，但 CPU 型号、频率、邻居负载并不固定，绝对值不能直接和本机结果比较，只适合趋势观察和大范围回归；细粒度性能判断仍使用同一台安静机器上的 A/B 复测。
 
-2026-12-03 安静复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；关闭多余应用与 Gradle/Kotlin daemon，使用 `--no-daemon`；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）。本表作为后续复测基准：
+2026-12-04 安静复测（Windows 10 amd64、JDK 21.0.12.1、12 逻辑核、最大堆 4 GB、G1；关闭多余应用与 Gradle/Kotlin daemon，使用 `--no-daemon`；5 × 500ms 预热、5 × 2s 测量；单次操作 = 100,000 次迭代）。本表作为后续复测基准：
 
 | 场景 | 本次 |
 |---|---:|
-| `arithmeticLoop` | 126.9 ms/op |
-| `arrayReadLoop` | 143.2 ms/op |
-| `arrayWriteLoop` | 141.3 ms/op |
-| `localUpdateLoop` | 54.4 ms/op |
-| `globalUpdateLoop` | 56.2 ms/op |
-| `compoundAssignmentLoop` | 128.4 ms/op |
-| `zeroArgCallLoop` | 164.6 ms/op |
-| `oneArgCallLoop` | 174.7 ms/op |
-| `functionCallLoop`（2 参数） | 184.6 ms/op |
-| `threeArgCallLoop` | 214.1 ms/op |
-| `spreadCallLoop` | 442.5 ms/op |
-| `localArithmeticLoop` | 120.0 ms/op |
-| `localArrayReadLoop` | 140.1 ms/op |
-| `localReadLoop` | 176.7 ms/op |
-| `methodCallLoop` | 187.8 ms/op |
-| `closureCreateLoop` | 167.9 ms/op |
-| `mixedLoop` | 858.7 ms/op |
-| `objectPropertyReadLoop` | 130.4 ms/op |
-| `objectPropertyWriteLoop` | 124.5 ms/op |
-| `recursionFib`（`fib(20)`） | 23.7 ms/op |
+| `arithmeticLoop` | 125.1 ms/op |
+| `arrayReadLoop` | 136.2 ms/op |
+| `arrayWriteLoop` | 138.8 ms/op |
+| `localUpdateLoop` | 52.7 ms/op |
+| `globalUpdateLoop` | 54.9 ms/op |
+| `compoundAssignmentLoop` | 125.4 ms/op |
+| `zeroArgCallLoop` | 153.1 ms/op |
+| `oneArgCallLoop` | 167.5 ms/op |
+| `functionCallLoop`（2 参数） | 174.9 ms/op |
+| `threeArgCallLoop` | 212.1 ms/op |
+| `spreadCallLoop` | 420.7 ms/op |
+| `localArithmeticLoop` | 116.2 ms/op |
+| `localArrayReadLoop` | 136.6 ms/op |
+| `localReadLoop` | 171.9 ms/op |
+| `methodCallLoop` | 179.1 ms/op |
+| `closureCreateLoop` | 159.7 ms/op |
+| `mixedLoop` | 856.1 ms/op |
+| `objectPropertyReadLoop` | 127.6 ms/op |
+| `objectPropertyWriteLoop` | 120.8 ms/op |
+| `recursionFib`（`fib(20)`） | 22.9 ms/op |
+
+调用帧第二阶段前后（同机同环境，2026-12-04）：
+
+| 场景 | 优化前 | 优化后 | 变化 |
+|---|---:|---:|---:|
+| `zeroArgCallLoop` | 164.6 ms/op | 153.1 ms/op | −7.0% |
+| `oneArgCallLoop` | 174.7 ms/op | 167.5 ms/op | −4.1% |
+| `functionCallLoop` | 184.6 ms/op | 174.9 ms/op | −5.3% |
+| `methodCallLoop` | 187.8 ms/op | 179.1 ms/op | −4.6% |
+| `closureCreateLoop` | 167.9 ms/op | 159.7 ms/op | −4.9% |
+| `recursionFib` | 23.7 ms/op | 22.9 ms/op | −3.3% |
+| `mixedLoop` | 858.7 ms/op | 856.1 ms/op | −0.3% |
+
+本阶段让无参数简单函数直接复用闭包环境，避免空环境分配；用户函数调用只保留一次执行预算检查，并直接按下标绑定参数。收益主要集中在无参数调用，带参数调用和递归约为 4%–5%；`mixedLoop` 中调用占比有限，变化落在噪声范围。
 
 属性写缓存前后（同机同环境，2026-12-03）：
 
@@ -646,7 +660,7 @@ CI 中的手动基准入口是 `.github/workflows/benchmark.yml`：通过 `workf
 | `objectPropertyWriteLoop` | 255.7 ms/op | 228.1 ms/op | −10.8% |
 | `recursionFib`（`fib(20)`） | 43.1 ms/op | 35.2 ms/op | −18.3% |
 
-数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；本轮又为 `++/--`、复合赋值和顶层全局标识符复用绑定/写入缓存，并把环境存储改为按需槽位数组、移除重复的绑定 Map，小作用域不再为每个函数分配 HashMap。函数调用提升来自 Parser 预计算的 arguments / 直接 eval 标记与简单函数单环境、直接参数绑定快路径，环境分配减少也同步降低了调用和闭包成本；对象属性提升来自普通对象静态自有数据属性的单态读取缓存与自有可写数据属性写入缓存（访问器、Proxy、数组、TypedArray、arguments 和计算属性保留通用路径），全局脚本标识符还会缓存全局对象自有数据属性；已有可写数据属性的值更新复用原描述符，避免每次赋值都递增结构版本。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。当前仍是运行时槽位缓存，Parser 预分配槽位、扁平闭包、函数帧压缩和多态属性缓存可作为下一步。
+数组读写提升来自三处：`JSArray` 的密集元素改为连续列表、数组读写跳过描述符 Map、计算属性数字下标直接分类为索引而不再先转字符串再解析。局部变量提升来自 `DeclarativeEnvironment` 的稳定绑定槽位表与标识符读取/简单赋值直接命中缓存；本轮又为 `++/--`、复合赋值和顶层全局标识符复用绑定/写入缓存，并把环境存储改为按需槽位数组、移除重复的绑定 Map，小作用域不再为每个函数分配 HashMap。函数调用提升来自 Parser 预计算的 arguments / 直接 eval 标记与简单函数单环境、直接参数绑定快路径，环境分配减少也同步降低了调用和闭包成本；调用帧第二阶段进一步让无参数简单函数复用闭包环境，并去掉用户函数调用路径上的重复执行预算检查。对象属性提升来自普通对象静态自有数据属性的单态读取缓存与自有可写数据属性写入缓存（访问器、Proxy、数组、TypedArray、arguments 和计算属性保留通用路径），全局脚本标识符还会缓存全局对象自有数据属性；已有可写数据属性的值更新复用原描述符，避免每次赋值都递增结构版本。历史表与本次最新表的绝对值不可直接相减，因为两轮之间系统负载和 CPU 频率不同；复测应使用同一命令、同一环境和完整 JMH 误差区间。当前仍是运行时槽位缓存，Parser 预分配槽位、扁平闭包、函数帧压缩和多态属性缓存可作为下一步。
 
 ## 10. 阶段状态
 

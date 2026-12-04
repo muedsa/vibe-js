@@ -2166,10 +2166,10 @@ class Interpreter(
         if (callDepth == 0 && currentCoroutineContext()[ContinuationInterceptor] !is ExecutionTrampoline) {
             return withExecutionTrampoline { callFunction(callee, thisValue, args, callRange) }
         }
-        checkExecution()
         return when (callee) {
             is JSFunction -> callUserFunction(callee, thisValue, args, callRange)
             is JSNativeFunction -> {
+                checkExecution()
                 pushStackFrame(callee.name, callRange)
                 try {
                     callee.function(this, thisValue, args).also { drainExecutionStack() }
@@ -2181,9 +2181,15 @@ class Interpreter(
                 }
             }
 
-            is JSProxy -> proxyApply(callee, thisValue, args)
+            is JSProxy -> {
+                checkExecution()
+                proxyApply(callee, thisValue, args)
+            }
 
-            else -> throw typeError("${describeValue(callee)} is not a function")
+            else -> {
+                checkExecution()
+                throw typeError("${describeValue(callee)} is not a function")
+            }
         }
     }
 
@@ -2440,9 +2446,15 @@ class Interpreter(
         args: List<JSValue>,
         callRange: SourceRange?,
     ): JSValue {
-        val environment = DeclarativeEnvironment(parent = function.closure, isVarScope = true)
+        // 无参数的简单函数没有任何函数级绑定；直接复用闭包环境，避免空环境分配。
+        val environment = if (function.params.isEmpty()) {
+            null
+        } else {
+            DeclarativeEnvironment(parent = function.closure, isVarScope = true)
+        }
+        val lexicalEnv = environment ?: function.closure
         val previousFrame = frame
-        val functionFrame = createSimpleFunctionExecutionContext(function, thisValue, environment)
+        val functionFrame = createSimpleFunctionExecutionContext(function, thisValue, lexicalEnv)
         if (callRange != null) currentRange = callRange
         pushStackFrame(
             function.name.ifEmpty { "anonymous" },
@@ -2451,15 +2463,15 @@ class Interpreter(
         )
         frame = functionFrame
         try {
-            for (index in function.params.indices) {
-                val name = function.params[index].name!!
-                environment.createVarBinding(
-                    name,
-                    args.getOrElse(index) { JSUndefined },
-                )
+            if (environment != null) {
+                for (index in function.params.indices) {
+                    val name = function.params[index].name!!
+                    val value = if (index < args.size) args[index] else JSUndefined
+                    environment.createVarBinding(name, value)
+                }
             }
-            currentFrame.lexicalEnv = environment
-            currentFrame.variableEnv = environment
+            currentFrame.lexicalEnv = lexicalEnv
+            currentFrame.variableEnv = lexicalEnv
             currentFrame.inParameterInitialization = false
             val completion = executeStatements(function.body!!.statements, false)
             return when (completion) {
@@ -2809,7 +2821,7 @@ class Interpreter(
     private fun createSimpleFunctionExecutionContext(
         function: JSFunction,
         thisValue: JSValue,
-        environment: DeclarativeEnvironment,
+        environment: Environment,
     ): ExecutionContext = ExecutionContext(
         lexicalEnv = environment,
         thisValue = thisValue,
