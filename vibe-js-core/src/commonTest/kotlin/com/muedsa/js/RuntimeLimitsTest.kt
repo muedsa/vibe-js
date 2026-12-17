@@ -96,6 +96,27 @@ class RuntimeLimitsTest {
     }
 
     @Test
+    fun `标识符首次读取和缓存命中都只消耗一个表达式检查点`() = runTest {
+        // 语句、二元表达式、标识符、数值字面量各消耗一步。
+        val exact = Engine(limits = EngineLimits(maxSteps = 4))
+        val short = Engine(limits = EngineLimits(maxSteps = 3))
+        try {
+            for (engine in listOf(exact, short)) {
+                engine.registry.defineGlobal("value", JSNumber(7.0))
+            }
+            val program = exact.parse("value + 1;")
+            val limited = short.parse("value + 1;")
+            repeat(2) {
+                assertEquals(8.0, assertIs<JSNumber>(exact.run(program)).value)
+                assertEquals(3L, assertFailsWith<ExecutionLimitException> { short.run(limited) }.maxSteps)
+            }
+        } finally {
+            exact.close()
+            short.close()
+        }
+    }
+
+    @Test
     fun `步数配额停止所有空体死循环与无限尾调用`() = runTest {
         for (source in listOf(
             "while (true) {}",

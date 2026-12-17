@@ -29,6 +29,81 @@ class BasicExecutionTest {
     }
 
     @Test
+    fun `Number 运算保留无符号移位与浮点边界`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            var word = 0x80000001;
+            var rotated = ((word << 7) | (word >>> 25)) >>> 0;
+            var bits = 0xffffffff;
+            bits ^= 0x80000000;
+            bits &= 255;
+            bits |= 256;
+            var nan = 0 / 0;
+            [
+              rotated, bits, word >> 33, -1 >>> 0, 4294967297.75 << 32, -1 >>> -1,
+              Infinity & 7, (0 / 0) ^ 3, 2 ** 5, 5 % 3,
+              Object.is(-0 * 3, -0), Object.is(0 / -1, -0), -0 === 0,
+              nan < 0, nan >= 0, nan == nan, nan !== nan
+            ].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("192,511,-1073741824,4294967295,1,1,0,3,32,2,true,true,true,false,false,false,true", result)
+    }
+
+    @Test
+    fun `数值操作数转换保留求值顺序与 BigInt 混用错误`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            var events = [];
+            function value(name, result) {
+              events.push(name);
+              return {
+                [Symbol.toPrimitive](hint) {
+                  events.push(name + "-" + hint);
+                  return result;
+                }
+              };
+            }
+            var text = value("a", 1) + value("b", "2");
+            var shifted = value("c", -1) >>> value("d", 31);
+            try {
+              1n ^ value("e", 1);
+            } catch (error) {
+              events.push(error.name);
+            }
+            var counter = value("f", 4n);
+            var previous = counter++;
+            [text, shifted, previous, counter, events.join(",")].join("|");
+            """.trimIndent(),
+        )
+        assertEquals("12|1|4|5|a,b,a-default,b-default,c,d,c-number,d-number,e,e-number,TypeError,f,f-number", result)
+    }
+
+    @Test
+    fun `无声明块仍保留 catch 参数和 finally 外层环境`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            let tag = "outer";
+            let seen = [];
+            let reader;
+            try {
+              throw "inner";
+            } catch (tag) {
+              {
+                reader = () => tag;
+                seen.push(tag);
+              }
+            } finally {
+              seen.push(tag);
+            }
+            seen.push(reader(), tag);
+            seen.join(",");
+            """.trimIndent(),
+        )
+        assertEquals("inner,outer,inner,outer", result)
+    }
+
+    @Test
     fun `字符串拼接`() = runTest {
         val runtime = TestRuntime()
         assertEquals("a1", runtime.evalString("'a' + 1"))

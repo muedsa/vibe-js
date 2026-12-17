@@ -799,6 +799,96 @@ class TypedArrayTest {
     }
 
     @Test
+    fun `数字下标的负零与字符串负零不同且非法数字键仍转换写入值`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const bytes = new Uint8Array(2);
+            bytes[-0] = 7;
+            bytes["-0"] = 8;
+            bytes["01"] = 9;
+            let calls = 0;
+            const value = {
+              valueOf() {
+                calls++;
+                return 12;
+              }
+            };
+            const invalid = [-1, 0.25, NaN, Infinity, -Infinity, 4294967296];
+            for (const key of invalid) {
+              bytes[key] = value;
+            }
+            [
+              bytes[0], bytes[-0], bytes["-0"] === undefined, bytes["01"], bytes[1],
+              calls, invalid.every(key => bytes[key] === undefined)
+            ].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("7,7,true,9,0,6,true", result)
+    }
+
+    @Test
+    fun `数字下标赋值按值转换完成后的视图边界写入`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const buffer = new ArrayBuffer(1, { maxByteLength: 4 });
+            const bytes = new Uint8Array(buffer);
+            bytes[2] = {
+              valueOf() {
+                buffer.resize(3);
+                return 259;
+              }
+            };
+            const grown = bytes[2];
+            bytes[2] = {
+              valueOf() {
+                buffer.resize(1);
+                return 42;
+              }
+            };
+            buffer.resize(3);
+            [grown, bytes[2], bytes.length].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("3,0,3", result)
+    }
+
+    @Test
+    fun `TypedArray 对象键只转换一次且代理收到字符串键`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const log = [];
+            const words = new Uint32Array(1);
+            const key = {
+              [Symbol.toPrimitive](hint) {
+                log.push(hint);
+                return 0;
+              }
+            };
+            function rhs() {
+              log.push("rhs");
+              return -1;
+            }
+            words[key] = rhs();
+            const proxy = new Proxy(words, {
+              get(target, property) {
+                log.push("get-" + typeof property);
+                return target[property] + 1;
+              },
+              set(target, property, value) {
+                log.push("set-" + typeof property);
+                target[property] = value + 1;
+                return true;
+              }
+            });
+            const first = proxy[0];
+            proxy[0] = 11;
+            [first, words[0], log.join(",")].join("|");
+            """.trimIndent(),
+        )
+        assertEquals("4294967296|12|rhs,string,get-string,set-string", result)
+    }
+
+    @Test
     fun `TypedArray 非法 numeric index 仍执行值转换且不写入`() = runTest {
         val runtime = TestRuntime()
         val result = runtime.evalString(

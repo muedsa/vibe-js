@@ -19,6 +19,7 @@ import kotlinx.benchmark.State
 import kotlinx.benchmark.TearDown
 import kotlinx.benchmark.Warmup
 import kotlinx.coroutines.runBlocking
+import org.intellij.lang.annotations.Language
 
 /**
  * 计算密集型场景基准。
@@ -48,6 +49,8 @@ open class ComputeBenchmark {
     private lateinit var engine: Engine
     private lateinit var arithmetic: Program
     private lateinit var localArithmetic: Program
+    private lateinit var bitwise: Program
+    private lateinit var typedArrayBitwise: Program
     private lateinit var localReads: Program
     private lateinit var localUpdate: Program
     private lateinit var globalUpdate: Program
@@ -97,6 +100,8 @@ open class ComputeBenchmark {
         runBlocking {
             engine.run(
                 """
+                var benchBytes = new Uint8Array(256);
+                var benchWords = new Uint32Array(256);
                 function benchAdd(left, right) {
                   return left + right;
                 }
@@ -145,6 +150,37 @@ open class ComputeBenchmark {
             })();
             """.trimIndent(),
         )
+        // 以同一组位运算区分纯数值计算和 TypedArray 读写开销，每次执行先写后读。
+        @Language("JavaScript")
+        val bitwiseSource = """
+            (function () {
+              var sum = 0;
+              var word = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                word = (index << 19) ^ (index >>> 5);
+                sum = (sum + ((word >>> 15) & 255)) >>> 0;
+              }
+              return sum;
+            })();
+        """.trimIndent()
+        bitwise = engine.parse(bitwiseSource)
+        @Language("JavaScript")
+        val typedArraySource = """
+            (function () {
+              var bytes = benchBytes;
+              var words = benchWords;
+              var sum = 0;
+              var slot = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                slot = index & 255;
+                words[slot] = (index << 19) ^ (index >>> 5);
+                bytes[slot] = words[slot] >>> 15;
+                sum = (sum + bytes[slot]) >>> 0;
+              }
+              return sum;
+            })();
+        """.trimIndent()
+        typedArrayBitwise = engine.parse(typedArraySource)
         localReads = engine.parse(
             """
             (function () {
@@ -340,6 +376,12 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun localArithmeticLoop(): Double = run(localArithmetic)
+
+    @Benchmark
+    open fun bitwiseLoop(): Double = run(bitwise)
+
+    @Benchmark
+    open fun typedArrayBitwiseLoop(): Double = run(typedArrayBitwise)
 
     @Benchmark
     open fun localReadLoop(): Double = run(localReads)

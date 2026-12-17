@@ -276,7 +276,10 @@ class Interpreter(
     internal val activeJoinObjects: MutableSet<JSObject> = mutableSetOf()
 
     /** 内建长循环也使用同一检查点，统一消费预算并保持协作式取消语义。 */
-    internal suspend fun checkExecution() {
+    internal suspend fun checkExecution() = checkExecutionInline()
+
+    // 在同步求值分支内联检查，避免仅为读取当前协程上下文而保存整个表达式的续体。
+    private suspend inline fun checkExecutionInline() {
         if (--stepsUntilCancellationCheck == 0) {
             // 先复位再检查：取消退出后同一个解释器仍可以执行后续脚本。
             stepsUntilCancellationCheck = 1024
@@ -838,6 +841,25 @@ class Interpreter(
     }
 
     /**
+     * 数字键经 ToPropertyKey 必然是规范数字索引，数字 -0 会变成 "0"。
+     * 字符串 "-0"、对象键和 Proxy 仍按普通属性入口处理。getElement 检查当前视图边界。
+     */
+    private fun getV(base: JSTypedArray, key: JSNumber): JSValue {
+        val index = key.value.toInt()
+        return if (index.toDouble() == key.value) base.getElement(index) else JSUndefined
+    }
+
+    /** 写入时不能提前按长度过滤：值转换可能使原本越界的索引变得有效。 */
+    private suspend fun putV(base: JSTypedArray, key: JSNumber, value: JSValue) {
+        val index = key.value.toInt()
+        if (index >= 0 && index.toDouble() == key.value) {
+            setTypedArrayElement(base, index, value)
+        } else {
+            convertTypedArrayElementValue(base, value)
+        }
+    }
+
+    /**
      * 写入属性（支持 setter、只读属性与原型链）。
      */
     suspend fun putV(base: JSValue, key: PropertyKey, value: JSValue, strict: Boolean) {
@@ -954,8 +976,8 @@ class Interpreter(
     /**
      * IntegerIndexedElementSet：写入 TypedArray 的元素。
      *
-     * 调用方必须已完成下标合法性检查；规范要求越界时静默失败且不做 ToNumber，
-     * 因此越界路径不应调用本方法。元素类型转换规则：
+     * 即使下标暂时越界也要转换值，转换完成后按最新的视图边界决定是否写入。
+     * 元素类型转换规则：
      * - 整数类型使用 ToInt32/ToUint32（Uint8Clamped 使用 ToUint8Clamp）；
      * - 浮点类型使用 ToNumber 后按单/双精度存储；
      * - BigInt64/BigUint64 使用 ToBigInt64/ToBigUint64 后写入低 64 位位模式。
@@ -3730,8 +3752,8 @@ class Interpreter(
     private suspend fun executeStatementsInternal(statements: List<Statement>): Completion {
         var lastValue: JSValue = JSUndefined
         var hasValue = false
-        for (statement in statements) {
-            when (val completion = executeStatement(statement)) {
+        for (index in statements.indices) {
+            when (val completion = executeStatement(statements[index])) {
                 is Completion.Normal -> if (completion.hasValue) {
                     lastValue = completion.value
                     hasValue = true
@@ -3760,15 +3782,7 @@ class Interpreter(
         checkExecution()
         return when (statement) {
             is EmptyStatement -> Completion.Normal(JSUndefined, hasValue = false)
-            is BlockStatement -> executeBlock(
-                statement.statements,
-                if (statement.requiresEnvironment) {
-                    DeclarativeEnvironment(parent = currentFrame.lexicalEnv)
-                } else {
-                    currentFrame.lexicalEnv
-                },
-                statement.hasUsingDeclaration,
-            )
+            is BlockStatement -> executeBlock(statement)
 
             is ExpressionStatement -> Completion.Normal(evaluate(statement.expression))
             is ClassDeclaration -> {
@@ -3858,18 +3872,23 @@ class Interpreter(
         }
     }
 
-    /** 在指定环境中执行语句列表，返回后恢复原环境。 */
-    private suspend fun executeBlock(
-        statements: List<Statement>,
-        environment: Environment,
-        hasUsingDeclaration: Boolean = true,
-    ): Completion {
+    /** Parser 已标记需要声明实例化的块。没有声明时也要保留 catch 参数环境和资源释放作用域。 */
+    private suspend fun executeBlock(block: BlockStatement, parent: Environment = currentFrame.lexicalEnv): Completion {
+        if (!block.requiresEnvironment && parent === currentFrame.lexicalEnv) {
+            return executeStatements(block.statements, block.hasUsingDeclaration)
+        }
+        return executeScopedBlock(block, if (block.requiresEnvironment) DeclarativeEnvironment(parent) else parent)
+    }
+
+    private suspend fun executeScopedBlock(block: BlockStatement, environment: Environment): Completion {
         val previousEnvironment = currentFrame.lexicalEnv
         currentFrame.lexicalEnv = environment
         return try {
-            predeclareLexical(statements, environment)
-            instantiateBlockFunctions(statements, environment)
-            executeStatements(statements, hasUsingDeclaration)
+            if (block.requiresEnvironment) {
+                predeclareLexical(block.statements, environment)
+                instantiateBlockFunctions(block.statements, environment)
+            }
+            executeStatements(block.statements, block.hasUsingDeclaration)
         } finally {
             currentFrame.lexicalEnv = previousEnvironment
         }
@@ -4236,9 +4255,8 @@ class Interpreter(
                 val condition = statement.condition?.let { toBoolean(evaluate(it)) } ?: true
                 if (!condition) break
 
-                var completion: Completion = Completion.Normal(JSUndefined)
-                try {
-                    completion = executeStatement(statement.body)
+                val completion = try {
+                    executeStatement(statement.body)
                 } finally {
                     currentFrame.lexicalEnv = loopEnvironment
                 }
@@ -4702,15 +4720,7 @@ class Interpreter(
             outerBlockers
         }
         try {
-            pending = executeBlock(
-                statement.block.statements,
-                if (statement.block.requiresEnvironment) {
-                    DeclarativeEnvironment(parent = currentFrame.lexicalEnv)
-                } else {
-                    currentFrame.lexicalEnv
-                },
-                statement.block.hasUsingDeclaration,
-            )
+            pending = executeBlock(statement.block)
         } catch (signal: GeneratorReturn) {
             // 生成器 return() 不是 JS 异常：catch 子句过滤它，finally 仍然执行
             thrown = signal
@@ -4748,15 +4758,7 @@ class Interpreter(
                 try {
                     // catch 块拥有独立于 catch 参数环境的词法环境：
                     // 参数默认值中的闭包看不到块内的 let/const 声明
-                    pending = executeBlock(
-                        handler.body.statements,
-                        if (handler.body.requiresEnvironment) {
-                            DeclarativeEnvironment(parent = catchEnvironment)
-                        } else {
-                            catchEnvironment
-                        },
-                        handler.body.hasUsingDeclaration,
-                    )
+                    pending = executeBlock(handler.body, catchEnvironment)
                 } catch (signal: GeneratorReturn) {
                     // catch 块内的 yield 收到 return 请求：先记下控制流信号，finally 照常执行
                     thrown = signal
@@ -4773,15 +4775,7 @@ class Interpreter(
         val finalizer = statement.finalizer
         if (finalizer != null) {
             try {
-                val completion = executeBlock(
-                    finalizer.statements,
-                    if (finalizer.requiresEnvironment) {
-                        DeclarativeEnvironment(parent = currentFrame.lexicalEnv)
-                    } else {
-                        currentFrame.lexicalEnv
-                    },
-                    finalizer.hasUsingDeclaration,
-                )
+                val completion = executeBlock(finalizer)
                 if (completion !is Completion.Normal) {
                     // finally 的 abrupt 完成（break/continue/return）覆盖之前的 throw
                     pending = completion
@@ -4815,20 +4809,43 @@ class Interpreter(
     // 表达式求值
     // ================================================================
 
-    private suspend fun evaluate(expression: Expression, tail: Boolean = false): JSValue =
-        withSourceRange(expression.range) { evaluateInternal(expression, tail) }
+    /**
+     * 同步即可读出的叶节点不需要保存挂起现场。检查点始终只计一次，TDZ 等错误仍指向叶节点。
+     * 让可能挂起的调用位于 try/finally 外的尾位置，避免每个表达式额外创建一层续体。
+     */
+    private suspend fun evaluate(expression: Expression, tail: Boolean = false): JSValue {
+        val immediate = withSourceRange(expression.range) {
+            checkExecutionInline()
+            when (expression) {
+                is Identifier -> readIdentifierImmediate(expression)
+                is NumberLiteral -> JSNumber.of(expression.value)
+                is StringLiteral -> JSString(expression.value)
+                is BooleanLiteral -> JSBoolean.getJsBoolean(expression.value)
+                is NullLiteral -> JSNull
+                else -> null
+            }
+        }
+        return immediate ?: evaluateSuspending(expression, tail)
+    }
 
-    private suspend fun evaluateInternal(expression: Expression, tail: Boolean): JSValue {
-        checkExecution()
+    private suspend fun evaluateSuspending(expression: Expression, tail: Boolean): JSValue =
+        withSourceRange(expression.range) {
+            when (expression) {
+                is Identifier -> readIdentifierFallback(expression)
+                is BinaryOp -> evaluateBinary(expression, tail)
+                is AssignmentExpr -> evaluateAssignment(expression)
+                is UpdateExpr -> evaluateUpdate(expression)
+                is CallExpr -> evaluateCall(expression, tail)
+                else -> evaluateOther(expression, tail)
+            }
+        }
+
+    private suspend fun evaluateOther(expression: Expression, tail: Boolean): JSValue {
         return when (expression) {
-            is Identifier -> readIdentifierValue(expression)
-
-            is NumberLiteral -> JSNumber.of(expression.value)
+            is Identifier, is NumberLiteral, is StringLiteral, is BooleanLiteral, is NullLiteral,
+            is BinaryOp, is AssignmentExpr, is UpdateExpr, is CallExpr -> error("表达式已在求值入口处理")
             is BigIntLiteral -> JSBigInt.parseLiteral(expression.raw)
                 ?: throw syntaxError("Invalid BigInt literal ${expression.raw}")
-            is StringLiteral -> JSString(expression.value)
-            is BooleanLiteral -> JSBoolean.getJsBoolean(expression.value)
-            is NullLiteral -> JSNull
             is ThisExpr -> {
                 if (!currentFrame.thisInitialized) {
                     throw referenceError("Must call super constructor before accessing 'this'")
@@ -4953,6 +4970,10 @@ class Interpreter(
                     ) {
                         return base.lengthValue()
                     }
+                    if (expression.computed && base is JSTypedArray) {
+                        val key = evaluate(expression.property)
+                        return if (key is JSNumber) getV(base, key) else getV(base, toPropertyKey(key))
+                    }
                     if (expression.computed && base is JSArray) {
                         val keyValue = evaluate(expression.property)
                         if (keyValue is JSNumber) {
@@ -4983,16 +5004,12 @@ class Interpreter(
                 throw syntaxError("Unexpected private name")
 
             is OptionalChainExpr -> evaluateOptionalChain(expression)
-            is CallExpr -> evaluateCall(expression, tail)
             is NewExpr -> construct(
                 constructor = evaluate(expression.constructor),
                 args = evaluateArguments(expression.arguments),
             )
 
-            is AssignmentExpr -> evaluateAssignment(expression)
-            is UpdateExpr -> evaluateUpdate(expression)
             is UnaryOp -> evaluateUnary(expression)
-            is BinaryOp -> evaluateBinary(expression, tail)
 
             is ConditionalExpr -> if (toBoolean(evaluate(expression.condition))) {
                 evaluate(expression.thenBranch, tail)
@@ -6742,6 +6759,10 @@ class Interpreter(
                         if (base is JSNull || base is JSUndefined) {
                             throw typeError("Cannot set properties of null or undefined")
                         }
+                        if (base is JSTypedArray && reference.keyValue is JSNumber) {
+                            putV(base, reference.keyValue, value)
+                            return value
+                        }
                         // 数组整数下标的已有数据元素直接写入，避免构造属性键字符串。
                         if (base is JSArray && reference.keyValue is JSNumber) {
                             val index = base.indexForNumber(reference.keyValue.value)
@@ -7639,26 +7660,12 @@ class Interpreter(
     }
 
     /**
-     * ++/-- 的数值更新：BigInt 走 BigInt 加一/减一，其余按 ToNumber。
-     *
-     * @return 新值与规范化后的旧值（后缀表达式返回旧值）
+     * 更新前已完成 ToNumeric。后缀表达式直接返回该数值，无需额外分配 Pair。
      */
-    private suspend fun computeUpdate(oldValue: JSValue, delta: Double): Pair<JSValue, JSValue> =
-        when (val numeric = conversions.toNumeric(oldValue)) {
-            is JSBigInt -> {
-                val newValue = if (delta > 0.0) {
-                    numeric.add(JSBigInt.ONE)
-                } else {
-                    numeric.subtract(JSBigInt.ONE)
-                }
-                newValue to numeric
-            }
-
-            else -> {
-                val oldNumber = (numeric as JSNumber).value
-                JSNumber.of(oldNumber + delta) to numeric
-            }
-        }
+    private fun computeUpdate(numeric: JSValue, delta: Double): JSValue = when (numeric) {
+        is JSBigInt -> if (delta > 0.0) numeric.add(JSBigInt.ONE) else numeric.subtract(JSBigInt.ONE)
+        else -> JSNumber.of((numeric as JSNumber).value + delta)
+    }
 
     private suspend fun evaluateUpdate(expression: UpdateExpr): JSValue {
         val delta = if (expression.operator == "++") 1.0 else -1.0
@@ -7677,7 +7684,8 @@ class Interpreter(
                 }
                 val oldValue = readCachedIdentifierTarget(target, cached, global)
                     ?: readIdentifierReference(owner, target.name)
-                val (newValue, numericOldValue) = computeUpdate(oldValue, delta)
+                val numericOldValue = conversions.toNumeric(oldValue)
+                val newValue = computeUpdate(numericOldValue, delta)
                 if (!writeCachedIdentifierTarget(target, newValue, cached, global)) {
                     writeIdentifierFallback(target, newValue, cached, global, owner)
                 }
@@ -7699,7 +7707,8 @@ class Interpreter(
                         PropertyKey.Str((target.property as Identifier).name)
                     }
                     val oldValue = getV(base, key)
-                    val (newValue, numericOldValue) = computeUpdate(oldValue, delta)
+                    val numericOldValue = conversions.toNumeric(oldValue)
+                    val newValue = computeUpdate(numericOldValue, delta)
                     putSuperProperty(
                         base, currentFrame.thisValue, key, newValue, currentFrame.strict,
                     )
@@ -7710,13 +7719,15 @@ class Interpreter(
                 if (privateMember != null) {
                     val name = resolvePrivateName(privateMember)
                     val oldValue = getPrivateMember(base, name)
-                    val (newValue, numericOldValue) = computeUpdate(oldValue, delta)
+                    val numericOldValue = conversions.toNumeric(oldValue)
+                    val newValue = computeUpdate(numericOldValue, delta)
                     setPrivateMember(base, name, newValue)
                     if (expression.prefix) newValue else numericOldValue
                 } else {
                     val key = memberKey(target)
                     val oldValue = getV(base, key)
-                    val (newValue, numericOldValue) = computeUpdate(oldValue, delta)
+                    val numericOldValue = conversions.toNumeric(oldValue)
+                    val newValue = computeUpdate(numericOldValue, delta)
                     putV(base, key, newValue, currentFrame.strict)
                     if (expression.prefix) newValue else numericOldValue
                 }
@@ -7880,86 +7891,56 @@ class Interpreter(
      * 二元运算统一入口（也供复合赋值使用）。
      */
     suspend fun applyBinary(operator: String, left: JSValue, right: JSValue): JSValue {
+        // 原始 Number 没有可观察的转换，避免为每个运算保存协程状态或打包两个操作数。
+        if (left is JSNumber && right is JSNumber && operator != "in" && operator != "instanceof") {
+            return applyNumberBinary(operator, left.value, right.value)
+        }
+        return applyBinaryWithConversion(operator, left, right)
+    }
+
+    /** 位运算沿用 Conversions 的数值入口，保留截断、模 2^32 和无符号右移规则。 */
+    private fun applyNumberBinary(operator: String, left: Double, right: Double): JSValue = when (operator) {
+        "+" -> JSNumber.of(left + right)
+        "-" -> JSNumber.of(left - right)
+        "*" -> JSNumber.of(left * right)
+        "/" -> JSNumber.of(left / right)
+        "%" -> JSNumber.of(left % right)
+        "**" -> JSNumber.of(left.pow(right))
+        "<" -> JSBoolean.getJsBoolean(left < right)
+        "<=" -> JSBoolean.getJsBoolean(left <= right)
+        ">" -> JSBoolean.getJsBoolean(left > right)
+        ">=" -> JSBoolean.getJsBoolean(left >= right)
+        "==", "===" -> JSBoolean.getJsBoolean(left == right)
+        "!=", "!==" -> JSBoolean.getJsBoolean(left != right)
+        "&" -> JSNumber.of((toInt32Number(left) and toInt32Number(right)).toDouble())
+        "|" -> JSNumber.of((toInt32Number(left) or toInt32Number(right)).toDouble())
+        "^" -> JSNumber.of((toInt32Number(left) xor toInt32Number(right)).toDouble())
+        "<<" -> JSNumber.of((toInt32Number(left) shl shiftCount(right)).toDouble())
+        ">>" -> JSNumber.of((toInt32Number(left) shr shiftCount(right)).toDouble())
+        ">>>" -> JSNumber.of((toUint32Number(left) shr shiftCount(right)).toDouble())
+        else -> throw syntaxError("Unsupported binary operator '$operator'")
+    }
+
+    private fun shiftCount(number: Double): Int = (toUint32Number(number) and 31L).toInt()
+
+    private suspend fun applyBinaryWithConversion(operator: String, left: JSValue, right: JSValue): JSValue {
         return when (operator) {
             "+" -> {
+                // + 先对两侧使用 default 提示，再决定字符串拼接或数值运算。
                 val leftPrimitive = conversions.toPrimitive(left)
                 val rightPrimitive = conversions.toPrimitive(right)
                 if (leftPrimitive is JSString || rightPrimitive is JSString) {
-                    JSString(
-                        conversions.toString(leftPrimitive) +
-                            conversions.toString(rightPrimitive)
-                    )
+                    JSString(conversions.toString(leftPrimitive) + conversions.toString(rightPrimitive))
                 } else {
-                    val (leftNumeric, rightNumeric) =
-                        numericOperands(leftPrimitive, rightPrimitive)
-                    if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                        leftNumeric.add(rightNumeric)
-                    } else {
-                        JSNumber.of(
-                            (leftNumeric as JSNumber).value + (rightNumeric as JSNumber).value
-                        )
-                    }
-                }
-            }
-
-            "-" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    leftNumeric.subtract(rightNumeric)
-                } else {
-                    JSNumber.of(
-                        (leftNumeric as JSNumber).value - (rightNumeric as JSNumber).value
+                    applyNumericBinary(
+                        operator,
+                        conversions.toNumericFromPrimitive(leftPrimitive),
+                        conversions.toNumericFromPrimitive(rightPrimitive),
                     )
                 }
             }
-
-            "*" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    leftNumeric.multiply(rightNumeric)
-                } else {
-                    JSNumber.of(
-                        (leftNumeric as JSNumber).value * (rightNumeric as JSNumber).value
-                    )
-                }
-            }
-
-            "/" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    if (rightNumeric.isZero) throw rangeError("Division by zero")
-                    leftNumeric.divide(rightNumeric)
-                } else {
-                    JSNumber.of(
-                        (leftNumeric as JSNumber).value / (rightNumeric as JSNumber).value
-                    )
-                }
-            }
-
-            "%" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    if (rightNumeric.isZero) throw rangeError("Division by zero")
-                    leftNumeric.remainder(rightNumeric)
-                } else {
-                    JSNumber.of(
-                        (leftNumeric as JSNumber).value % (rightNumeric as JSNumber).value
-                    )
-                }
-            }
-
-            "**" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    // 负指数按规范抛 RangeError；结果超过实现上限同样抛 RangeError
-                    leftNumeric.pow(rightNumeric)
-                        ?: throw rangeError("Maximum BigInt size exceeded")
-                } else {
-                    JSNumber.of(
-                        (leftNumeric as JSNumber).value.pow((rightNumeric as JSNumber).value)
-                    )
-                }
-            }
+            "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>" ->
+                applyNumericBinary(operator, conversions.toNumeric(left), conversions.toNumeric(right))
 
             "<" -> JSBoolean.getJsBoolean(compareRelational(left, right) == -1)
             "<=" -> {
@@ -7978,65 +7959,6 @@ class Interpreter(
             "===" -> JSBoolean.getJsBoolean(strictEquals(left, right))
             "!==" -> JSBoolean.getJsBoolean(!strictEquals(left, right))
 
-            "&", "|", "^" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    when (operator) {
-                        "&" -> leftNumeric.and(rightNumeric)
-                        "|" -> leftNumeric.or(rightNumeric)
-                        else -> leftNumeric.xor(rightNumeric)
-                    }
-                } else {
-                    val leftInt = toInt32Number((leftNumeric as JSNumber).value)
-                    val rightInt = toInt32Number((rightNumeric as JSNumber).value)
-                    JSNumber.of(
-                        when (operator) {
-                            "&" -> (leftInt and rightInt).toDouble()
-                            "|" -> (leftInt or rightInt).toDouble()
-                            else -> (leftInt xor rightInt).toDouble()
-                        }
-                    )
-                }
-            }
-
-            "<<" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    val shift = bigIntShiftCount(rightNumeric)
-                    leftNumeric.shiftLeft(shift)
-                        ?: throw rangeError("Maximum BigInt size exceeded")
-                } else {
-                    // 规范顺序：先 ToInt32(left)，再 ToUint32(right)
-                    val leftInt = toInt32Number((leftNumeric as JSNumber).value)
-                    val shift = (toUint32Number((rightNumeric as JSNumber).value) and 31L).toInt()
-                    JSNumber.of((leftInt shl shift).toDouble())
-                }
-            }
-
-            ">>" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt && rightNumeric is JSBigInt) {
-                    val shift = bigIntShiftCount(rightNumeric)
-                    leftNumeric.shiftRight(shift)
-                        ?: throw rangeError("Maximum BigInt size exceeded")
-                } else {
-                    val leftInt = toInt32Number((leftNumeric as JSNumber).value)
-                    val shift = (toUint32Number((rightNumeric as JSNumber).value) and 31L).toInt()
-                    JSNumber.of((leftInt shr shift).toDouble())
-                }
-            }
-
-            ">>>" -> {
-                val (leftNumeric, rightNumeric) = numericOperands(left, right)
-                if (leftNumeric is JSBigInt || rightNumeric is JSBigInt) {
-                    // BigInt 没有无符号右移
-                    throw typeError("BigInts have no unsigned right shift, use >> instead")
-                }
-                val leftInt = toUint32Number((leftNumeric as JSNumber).value)
-                val shift = (toUint32Number((rightNumeric as JSNumber).value) and 31L).toInt()
-                JSNumber.of((leftInt shr shift).toDouble())
-            }
-
             "in" -> {
                 if (right !is JSObject) {
                     throw typeError("Cannot use 'in' operator to search for '${describeValue(left)}' in ${typeOf(right)}")
@@ -8050,21 +7972,35 @@ class Interpreter(
         }
     }
 
-    /**
-     * 二元算术/位运算的 ToNumeric 处理。
-     *
-     * BigInt 与 Number 混用按规范抛 TypeError（`+` 的字符串拼接分支在此之前处理）。
-     */
-    private suspend fun numericOperands(
-        left: JSValue,
-        right: JSValue,
-    ): Pair<JSValue, JSValue> {
-        val leftNumeric = conversions.toNumeric(left)
-        val rightNumeric = conversions.toNumeric(right)
-        if ((leftNumeric is JSBigInt) != (rightNumeric is JSBigInt)) {
+    /** 两侧按规范顺序完成 ToNumeric 后再检查类型，不能因左侧是 BigInt 而跳过右侧转换。 */
+    private fun applyNumericBinary(operator: String, left: JSValue, right: JSValue): JSValue {
+        if (left is JSNumber && right is JSNumber) {
+            return applyNumberBinary(operator, left.value, right.value)
+        }
+        if (left !is JSBigInt || right !is JSBigInt) {
             throw typeError("Cannot mix BigInt and other types, use explicit conversions")
         }
-        return leftNumeric to rightNumeric
+        return when (operator) {
+            "+" -> left.add(right)
+            "-" -> left.subtract(right)
+            "*" -> left.multiply(right)
+            "/" -> {
+                if (right.isZero) throw rangeError("Division by zero")
+                left.divide(right)
+            }
+            "%" -> {
+                if (right.isZero) throw rangeError("Division by zero")
+                left.remainder(right)
+            }
+            "**" -> left.pow(right) ?: throw rangeError("Maximum BigInt size exceeded")
+            "&" -> left.and(right)
+            "|" -> left.or(right)
+            "^" -> left.xor(right)
+            "<<" -> left.shiftLeft(bigIntShiftCount(right)) ?: throw rangeError("Maximum BigInt size exceeded")
+            ">>" -> left.shiftRight(bigIntShiftCount(right)) ?: throw rangeError("Maximum BigInt size exceeded")
+            ">>>" -> throw typeError("BigInts have no unsigned right shift, use >> instead")
+            else -> throw syntaxError("Unsupported binary operator '$operator'")
+        }
     }
 
     /**
@@ -8273,7 +8209,11 @@ class Interpreter(
      * 缓存只记录声明式环境深度与槽位名，命中后仍校验槽位名；遇到 with/global
      * 对象环境或槽位失效时回退到通用 getBinding。
      */
-    private suspend fun readIdentifierValue(expression: Identifier): JSValue {
+    private suspend fun readIdentifierValue(expression: Identifier): JSValue =
+        readIdentifierImmediate(expression) ?: readIdentifierFallback(expression)
+
+    /** null 表示需要通过环境的内部方法解析，JS 的 undefined 和 null 都是实际命中值。 */
+    private fun readIdentifierImmediate(expression: Identifier): JSValue? {
         val lexical = currentFrame.lexicalEnv
         val cachedLexical = expression.cachedLexicalEnv
         if (cachedLexical === lexical && lexical is DeclarativeEnvironment &&
@@ -8369,9 +8309,12 @@ class Interpreter(
                 return descriptor.value ?: JSUndefined
             }
         }
-        return lexical.getBinding(expression.name)
-            ?: throw referenceError("${expression.name} is not defined")
+        return null
     }
+
+    private suspend fun readIdentifierFallback(expression: Identifier): JSValue =
+        currentFrame.lexicalEnv.getBinding(expression.name)
+            ?: throw referenceError("${expression.name} is not defined")
 
     private class CachedBindingRef(
         val owner: DeclarativeEnvironment,
