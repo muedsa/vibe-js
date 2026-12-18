@@ -3775,16 +3775,21 @@ class Interpreter(
         return Completion.Normal(lastValue, hasValue)
     }
 
+    /** 循环体常见的块和表达式语句复用源码范围保护的续体，所有语句在分派前统一计步。 */
     private suspend fun executeStatement(statement: Statement): Completion =
-        withSourceRange(statement.range) { executeStatementInternal(statement) }
+        withSourceRange(statement.range) {
+            checkExecutionInline()
+            when (statement) {
+                is BlockStatement -> executeBlock(statement)
+                is ExpressionStatement -> Completion.Normal(evaluate(statement.expression))
+                else -> executeOtherStatement(statement)
+            }
+        }
 
-    private suspend fun executeStatementInternal(statement: Statement): Completion {
-        checkExecution()
+    private suspend fun executeOtherStatement(statement: Statement): Completion {
         return when (statement) {
+            is BlockStatement, is ExpressionStatement -> error("语句已在执行入口处理")
             is EmptyStatement -> Completion.Normal(JSUndefined, hasValue = false)
-            is BlockStatement -> executeBlock(statement)
-
-            is ExpressionStatement -> Completion.Normal(evaluate(statement.expression))
             is ClassDeclaration -> {
                 val classValue = evaluateClass(statement.name, statement.superClass, statement.members, statement.sourceText)
                 if (!initializeLexicalIfDeclared(currentFrame.lexicalEnv, statement.name, classValue)) {
@@ -5309,9 +5314,17 @@ class Interpreter(
         else -> false
     }
 
-    /** NamedEvaluation：先带入名称提示再求值，保证匿名 class 的静态初始化能看到名称。 */
-    private suspend fun evaluateNamed(expression: Expression, name: String): JSValue {
-        val hinted = expression is ClassExpression && expression.name == null
+    /** 普通初始化和赋值直接返回求值结果，避免为名称推断额外保存挂起现场。 */
+    private suspend fun evaluateNamed(expression: Expression, name: String): JSValue =
+        if (isAnonymousFunctionDefinition(expression)) {
+            evaluateAnonymousDefinition(expression, name)
+        } else {
+            evaluate(expression)
+        }
+
+    /** 匿名类的静态初始化能观察到类名，因此要在求值前传入名称提示。 */
+    private suspend fun evaluateAnonymousDefinition(expression: Expression, name: String): JSValue {
+        val hinted = expression is ClassExpression
         if (hinted) classNameHints.add(name)
         try {
             val value = evaluate(expression)
@@ -7871,20 +7884,17 @@ class Interpreter(
         }
     }
 
-    private suspend fun evaluateBinary(expression: BinaryOp, tail: Boolean = false): JSValue {
-        // 逻辑运算短路；右操作数在尾位置时参与尾调用优化
-        if (expression.operator == "&&") {
-            val left = evaluate(expression.left)
-            return if (!toBoolean(left)) left else evaluate(expression.right, tail)
-        }
-        if (expression.operator == "||") {
-            val left = evaluate(expression.left)
-            return if (toBoolean(left)) left else evaluate(expression.right, tail)
-        }
-
+    /** 内联到求值分派中，两个操作数挂起时共用外层续体。只有短路运算的右侧可继承尾位置。 */
+    private suspend inline fun evaluateBinary(expression: BinaryOp, tail: Boolean): JSValue {
         val left = evaluate(expression.left)
-        val right = evaluate(expression.right)
-        return applyBinary(expression.operator, left, right)
+        return when (expression.operator) {
+            "&&" -> if (toBoolean(left)) evaluate(expression.right, tail) else left
+            "||" -> if (toBoolean(left)) left else evaluate(expression.right, tail)
+            else -> {
+                val right = evaluate(expression.right)
+                applyBinary(expression.operator, left, right)
+            }
+        }
     }
 
     /**

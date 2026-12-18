@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import org.intellij.lang.annotations.Language
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -110,6 +111,26 @@ class RuntimeLimitsTest {
                 assertEquals(8.0, assertIs<JSNumber>(exact.run(program)).value)
                 assertEquals(3L, assertFailsWith<ExecutionLimitException> { short.run(limited) }.maxSteps)
             }
+        } finally {
+            exact.close()
+            short.close()
+        }
+    }
+
+    @Test
+    fun `分支和块中的短路表达式只对实际执行的语句与表达式计步`() = runTest {
+        // if、条件、块、表达式语句、逻辑运算和左操作数各一步，右侧不应被求值。
+        @Language("JavaScript")
+        val source = """
+            if (true) {
+              0 && missing;
+            }
+        """.trimIndent()
+        val exact = Engine(limits = EngineLimits(maxSteps = 6))
+        val short = Engine(limits = EngineLimits(maxSteps = 5))
+        try {
+            assertEquals(0.0, assertIs<JSNumber>(exact.run(source)).value)
+            assertEquals(5L, assertFailsWith<ExecutionLimitException> { short.run(source) }.maxSteps)
         } finally {
             exact.close()
             short.close()
@@ -364,6 +385,24 @@ class RuntimeLimitsTest {
         assertEquals(42.0, assertIs<JSNumber>(engine.run(
             "function f(n) { 'use strict'; return n ? f(n - 1) : 42; } f(2000);"
         )).value)
+    }
+
+    @Test
+    fun `严格模式下嵌套逻辑运算的右操作数继承尾位置`() = runTest {
+        @Language("JavaScript")
+        val source = """
+            function down(n) {
+              "use strict";
+              return n && (false || down(n - 1));
+            }
+            down(64);
+        """.trimIndent()
+        val engine = Engine(limits = EngineLimits(maxCallDepth = 4))
+        try {
+            assertEquals(0.0, assertIs<JSNumber>(engine.run(source)).value)
+        } finally {
+            engine.close()
+        }
     }
 
     @Test

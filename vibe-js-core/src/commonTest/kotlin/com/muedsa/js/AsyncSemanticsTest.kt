@@ -316,6 +316,32 @@ class AsyncSemanticsTest {
     }
 
     @Test
+    fun `二元表达式跨 await 保留左操作数且恢复后仍按逻辑运算短路`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var events = [];
+            function mark(value) {
+              events.push(value);
+              return value;
+            }
+            async function calculate() {
+              let total;
+              {
+                total = (await mark(2)) + (await mark(3)) * 4;
+                (await mark(0)) && mark("skipped");
+                (await mark(1)) || mark("skipped");
+                events.push(total);
+              }
+            }
+            calculate();
+            events.push("sync");
+            """.trimIndent(),
+        )
+        assertEquals("2,sync,3,0,1,14", runtime.evalString("events.join(',')"))
+    }
+
+    @Test
     fun `await 拒绝也在微任务周期后处理`() = runTest {
         val runtime = TestRuntime()
         runtime.eval(

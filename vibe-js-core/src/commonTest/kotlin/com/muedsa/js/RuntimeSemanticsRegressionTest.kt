@@ -442,6 +442,24 @@ class RuntimeSemanticsRegressionTest {
     }
 
     @Test
+    fun `仅直接赋值的匿名定义推断名称且静态初始化可见该名称`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            let selected;
+            selected = class {
+              static seen = this.name;
+            };
+            const alias = selected;
+            const indirect = false || function () {};
+            let handler;
+            handler = () => 42;
+            [selected.seen, alias.name, indirect.name === "", handler.name].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("selected,selected,true,handler", result)
+    }
+
+    @Test
     fun `ES2015 迭代器协议与 IteratorClose`() = runTest {
         val runtime = TestRuntime()
         // 解构正常结束时调用 return；迭代器未 done 时 close
