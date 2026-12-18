@@ -1,5 +1,4 @@
 import android.os.Debug;
-import benchmark.ComputeBenchmark;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
@@ -24,23 +23,16 @@ public final class ArtBenchmark {
         return Long.parseLong(Debug.getRuntimeStat(key));
     }
 
-    private static void sample(ComputeBenchmark bench, String name, int index, int n, String cpu)
-            throws IOException {
+    private static void sample(ArtSuite.Batch batch, int index, String cpu) throws IOException {
+        String name = batch.getName();
         checkCpu(cpu);
         long bg = stat("art.gc.blocking-gc-count");
         long bt = stat("art.gc.blocking-gc-time");
         long gc = stat("art.gc.gc-count");
         long gt = stat("art.gc.gc-time");
         long before = stat("art.gc.bytes-allocated");
-        double result;
         long start = System.nanoTime();
-        switch (name) {
-            case "localArithmeticLoop": result = bench.localArithmeticLoop(); break;
-            case "bitwiseLoop": result = bench.bitwiseLoop(); break;
-            case "typedArrayBitwiseLoop": result = bench.typedArrayBitwiseLoop(); break;
-            case "functionCallLoop": result = bench.functionCallLoop(); break;
-            default: throw new IllegalArgumentException(name);
-        }
+        batch.measure();
         long ns = System.nanoTime() - start;
         long after = stat("art.gc.bytes-allocated");
         long bytes = after - before;
@@ -49,10 +41,8 @@ public final class ArtBenchmark {
         bt = stat("art.gc.blocking-gc-time") - bt;
         bg = stat("art.gc.blocking-gc-count") - bg;
         checkCpu(cpu);
-        // n 是 16 的倍数且小于 2^20，两段位运算每连续 16 次恰好累加 1920。
-        long expected = name.equals("localArithmeticLoop") ? n * (n - 1L) / 2 :
-                name.equals("functionCallLoop") ? n : 120L * n;
-        if (result != expected || ns <= 0 || gc < 0 || gt < 0 || bg < 0 || bt < 0) {
+        long result = batch.verify();
+        if (ns <= 0 || gc < 0 || gt < 0 || bg < 0 || bt < 0) {
             throw new AssertionError(name + " sample=" + index + " result=" + result
                     + " allocated=" + before + " -> " + after + " gc=" + gc);
         }
@@ -62,24 +52,22 @@ public final class ArtBenchmark {
             System.exit(65);
         }
         System.out.println("S," + name + "," + index + "," + ns + "," + bytes + "," + gc + ","
-                + gt + "," + bg + "," + bt + "," + (long) result);
+                + gt + "," + bg + "," + bt + "," + result + "," + batch.getCalls());
     }
 
     public static void main(String[] args) throws IOException {
         String cpu = args[0];
-        int n = Integer.parseInt(args[1]);
+        // 保留旧探针的循环次数参数位置，实际次数已在构建时固定。
         int warm = Integer.parseInt(args[2]);
         int reps = Integer.parseInt(args[3]);
         System.out.println("VM," + System.getProperty("java.vm.version") + "," +
                 System.getProperty("os.arch") + "," + Runtime.getRuntime().maxMemory());
-        ComputeBenchmark bench = new ComputeBenchmark();
-        bench.setUp();
-        try {
-            for (int i = 4; i < args.length; i++) {
-                for (int k = 1 - warm; k <= reps; k++) sample(bench, args[i], k, n, cpu);
+        try (ArtSuite suite = new ArtSuite(args[4])) {
+            for (int i = 5; i < args.length; i++) {
+                String[] job = args[i].split(":");
+                ArtSuite.Batch batch = suite.new Batch(job[0], Integer.parseInt(job[1]), Long.parseLong(job[2]));
+                for (int k = 1 - warm; k <= reps; k++) sample(batch, k, cpu);
             }
-        } finally {
-            bench.tearDown();
         }
     }
 }

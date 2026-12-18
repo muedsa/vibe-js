@@ -34,7 +34,7 @@ open class EngineLifecycleBenchmark {
     fun engineCreateClose(): Boolean = runBlocking {
         val engine = Engine()
         engine.close()
-        true
+        engine.eventLoop.isClosed
     }
 
     @Benchmark
@@ -42,6 +42,7 @@ open class EngineLifecycleBenchmark {
         val engine = Engine()
         val value = (engine.run("1 + 2 * 3") as JSNumber).value
         engine.close()
+        check(engine.eventLoop.isClosed)
         value
     }
 }

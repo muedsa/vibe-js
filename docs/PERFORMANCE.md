@@ -2,9 +2,11 @@
 
 Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时、内存分配和 GC。评估一次改动时，**把基线提交与候选提交放在同一轮测试中**。历史数值用于定位变化，跨设备、跨系统版本或跨负载的绝对耗时不能直接比较。
 
-[当前基线](#当前基线) · [真机复测](#真机复测) · [如何判断改善或回退](#如何判断改善或回退) · [历史记录](#历史记录)
+[当前基线](#当前基线) · [选择基准组](#选择基准组) · [真机复测](#真机复测) · [如何判断改善或回退](#如何判断改善或回退) · [历史记录](#历史记录)
 
 ## 当前基线
+
+### 计算
 
 **2026-12-18 · `509a139` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
@@ -17,7 +19,25 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | TypedArray 位运算 | 177.30 | 188.32 | 54.031 | 2.22 | 25.72 |
 | 函数调用 | 94.04 | 101.53 | 32.781 | 1.37 | 14.65 |
 
-[ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 复用预解析的 AST。计时包含调用基准方法和脚本执行，不含 SSH 传输、进程启动、引擎初始化、词法和语法分析。四个场景没有直接测量插件完整调用、Promise 调度、应用冷启动或界面卡顿。验证这些路径时需另选能触发目标行为的负载。
+[ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 复用预解析的 AST。计时包含调用基准方法和脚本执行，不含 SSH 传输、进程启动、引擎初始化、词法和语法分析。
+
+### 异步、对象、引擎生命周期与解析
+
+[14 个场景的真机基线与同版本波动](performance/2026-12-18-extended.md)使用 `421f1f4` 的引擎与扩展后的基准。该提交的 `commonMain` 与 `509a139` 相同。本次只用同一份 DEX 测量 A/A，不给出版本间提速结论。计算基线仍沿用上表。
+
+## 选择基准组
+
+按要验证的路径选择 `--suites`。同一组内按表中顺序运行，每个场景先预热再采样。**一个批次是一个样本**。短操作在同一批内连续调用多次，降低计时开销和 ART 分配计数更新粒度的影响。各场景的固定调用数与预期结果见[场景清单](../tools/android_benchmark/workloads.py)。
+
+| 基准组 | 按顺序执行的场景 | 每批调用数 | 计时边界 |
+|---|---|---|---|
+| `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，只有这组受 `--iterations` 影响 |
+| [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 await、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
+| [`objects`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 对象字面量、属性读取、属性写入、闭包变量查找 | 512、8、8、4 | 复用 AST，后 3 项每次调用执行 1,000 次循环 |
+| [`lifecycle`](../vibe-js-core/src/jvmBenchmark/kotlin/EngineLifecycleBenchmark.kt) | 创建引擎、创建并关闭、创建后执行 `1 + 2 * 3` 并关闭 | 各 8 | 每次新建引擎，第一项在批次计时和计数结束后关闭，后两项计入关闭成本 |
+| [`parsing`](../vibe-js-core/src/jvmBenchmark/kotlin/ParsingBenchmark.kt) | 仅解析、源码执行、复用 AST、命中解析缓存 | 512、32、32、32 | 同一段求和脚本。源码执行每次解析，缓存容量为 4，首次填充在预热期 |
+
+同一进程中后面的场景会继承先前的 JIT 和堆状态。只比较同一场景在相同顺序、负载和参数下的表现。两个场景相减无法精确拆出 `close()` 或缓存命中的净成本。独立 ART 进程也无法直接衡量应用冷启动、界面卡顿或宿主 I/O。
 
 ## 真机复测
 
@@ -33,12 +53,12 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 在仓库根目录用 PowerShell 执行。以复现首份真机记录为例，按基线到候选版本的顺序传入提交。
 
 ```powershell
-python tools/android_benchmark/build_dex.py e6b6046 317e262 509a139 --iterations 20000
+python -B tools/android_benchmark/build_dex.py e6b6046 317e262 509a139 --iterations 20000
 ```
 
-[构建脚本](../tools/android_benchmark/build_dex.py)从每个 Git 提交提取 `vibe-js-core/src/commonMain/kotlin`。未提交的引擎改动不会进入测试。各版本共用当前工作区的版本目录、探针与一份编译后的基准。脚本只在构建副本中调整循环次数。换工作区或复现旧记录时，核对 `manifest.json` 中的提交、基准源码摘要、探针摘要与依赖版本。
+[构建脚本](../tools/android_benchmark/build_dex.py)从每个 Git 提交提取 `vibe-js-core/src/commonMain/kotlin`。未提交的引擎改动不会进入测试。各版本共用当前工作区的版本目录、探针与一份编译后的五组基准。脚本只在构建副本中调整计算循环次数。换工作区或复现旧记录时，核对 `manifest.json` 中的提交、各组源码摘要（`harnesses`）、[调用适配器](../tools/android_benchmark/ArtSuite.kt)摘要（`adapter`）、探针摘要与依赖版本。旧构建目录仍可运行 `compute` 和复算原报告，新增组需要重新构建。
 
-日常复测时，若 `HEAD` 就是待测改动且仅需和父提交比较，可改用 `python tools/android_benchmark/build_dex.py HEAD~1 HEAD`。只传 `HEAD` 可单独测量当前版本的波动。
+日常复测时，若 `HEAD` 就是待测改动且仅需和父提交比较，可改用 `python -B tools/android_benchmark/build_dex.py HEAD~1 HEAD`。只传 `HEAD` 可单独测量当前版本的波动。
 
 | 传入的不同提交数 | A/A 测量 | 随后的版本对比 |
 |---|---|---|
@@ -46,7 +66,7 @@ python tools/android_benchmark/build_dex.py e6b6046 317e262 509a139 --iterations
 | 2 | 用第二份 DEX 模拟两个版本 | 每轮按 AB、BA 交替，共 6 组 |
 | 3 | 用第三份 DEX 模拟三个版本 | 每轮依次执行 ABC、CBA、BCA、ACB、CAB、BAC |
 
-按提交传入顺序标为 A、B、C，每个字母代表一次全新的 ART 进程。A/A 与版本对比采用相同的位置顺序。脚本先完成所有 A/A 组，再进行版本对比。
+按提交传入顺序标为 A、B、C。每个字母代表某一基准组的一个全新 ART 进程。每组配对中，先对第一个基准组连续执行所有位置，再依次运行其余基准组。A/A 与版本对比采用相同的位置顺序。脚本先完成所有 A/A 组，再进行版本对比。
 
 ### 在手机上运行
 
@@ -55,14 +75,27 @@ python tools/android_benchmark/build_dex.py e6b6046 317e262 509a139 --iterations
 ```powershell
 $dex = Read-Host '输入构建目录'
 $target = Read-Host '输入 SSH 目标 user@host'
-python tools/android_benchmark/run.py $dex $target --cpu 7 --warmup 8 --samples 9 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --warmup 8 --samples 9 --cycles 1
 ```
+
+复测新增四组时，先用 `python -B tools/android_benchmark/build_dex.py 421f1f4` 构建单版本 A/A 测试包。下例按基准组分别运行，每组独立生成一份可校验的完整报告。只检查异步执行时直接传入 `--suites async`。
+
+```powershell
+$dex = Read-Host '输入新构建目录'
+$target = Read-Host '输入 SSH 目标 user@host'
+foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
+    python -B tools/android_benchmark/run.py $dex $target --suites $suite --cpu 7 --warmup 40 --samples 20 --cycles 1
+    if ($LASTEXITCODE -ne 0) { break }
+}
+```
+
+也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
 
 [运行脚本](../tools/android_benchmark/run.py)严格校验主机密钥。未配置受信任主机时，可以用 `--fingerprint` 传入已在手机端独立核实的 ED25519 主机指纹，或用 `--known-hosts` 指定受信任文件。登录可用 `--identity` 指定专用密钥，或加 `--password-auth` 由 OpenSSH 交互式询问密码。通过 `--port` 选择 SSH 端口。不要把设备地址、账号、密钥、指纹或密码写进仓库。
 
-1. 手机在 Termux 私有临时目录核对 DEX 和运行计划的 SHA-256。独立进程使用 `-Xms16m -Xmx192m -Xusejit:true`。每个进程按[当前基线](#当前基线)中的顺序执行四个场景，每个场景先预热再采样。
+1. 手机在 Termux 私有临时目录核对 DEX 和运行计划的 SHA-256。独立进程使用 `-Xms16m -Xmx192m -Xusejit:true`。每个进程只初始化一个基准组。`--warmup` 和 `--samples` 分别指定每个场景的预热批数和正式批数。
 2. 运行前等待最热 CPU 传感器不超过 45 °C、电池不超过 38 °C，最多等待 60 秒。进程结束时若 CPU 超过 65 °C 或电池超过 40 °C，停止本轮。传感器仅在进程边界采样。
-3. `taskset` 将测试进程绑定到指定核心。[探针](../tools/android_benchmark/ArtBenchmark.java)在每次调用前后检查执行线程的亲和性和 ART 计数器。绑核不锁频。对比期间保持供电状态一致，报告会校验充电连接状态、ART 环境和采样时的频率上限。
+3. `taskset` 将测试进程绑定到指定核心。[探针](../tools/android_benchmark/ArtBenchmark.java)在每批前后检查执行线程的亲和性和 ART 计数器。绑核不锁频。对比期间保持供电状态一致，报告会校验充电连接状态、ART 环境和采样时的频率上限。
 4. 探针校验每次计算结果。分配计数不递增时保留异常记录，作废整个进程并最多重跑一次。计算错误、绑核失败或样本缺失会导致整轮无法通过校验。保留所有有效的慢样本。
 
 ### 复核本地结果
@@ -71,29 +104,34 @@ python tools/android_benchmark/run.py $dex $target --cpu 7 --warmup 8 --samples 
 
 ```powershell
 $run = Read-Host '输入结果目录'
-python tools/android_benchmark/report.py $run
+python -B tools/android_benchmark/report.py $run
 ```
 
 | 文件 | 用途 |
 |---|---|
 | `config.json`、`raw.log` | 核对构建清单、分组、输出、异常和重跑原因 |
 | `processes.csv` | 检查供电、温度、频率上限和重试 |
-| `samples.csv` | 核对耗时、分配、GC 和脚本结果。编号小于等于 0 的记录只用于观察预热 |
-| `pairs.csv` | 查看每组的 A/A 差异和版本降幅。只测 A/A 时不生成 |
+| `samples.csv` | 每行一批。`calls` 是调用数，耗时、分配和 GC 保留批次总量，`result` 是每次调用应得到的结果。编号小于等于 0 的记录只用于观察预热 |
+| `pairs.csv` | 查看每组的 A/A 差异。多版本测试另列各组的版本降幅 |
 | `report.md` | 查看汇总和分配读数波动 |
+
+可用 `python -B -m unittest discover -s tools/android_benchmark` 离线验证计划与报告逻辑。测试数据是合成日志，不参与性能统计。
 
 ## 如何判断改善或回退
 
 **先看同版本的噪声，再看不同提交的配对差异。** 每个进程内对同一场景的正式样本求均值。每组按 `100 × (1 − 候选均值 / 基线均值)` 计算耗时和分配量降幅，最后取各组降幅的中位数。正值表示减少，负值表示增加。A/A 用相同位置的两个进程计算降幅绝对值。直接用两列调用耗时中位数相除会得到不同的统计量。
 
 - **改善或回退**要看多数配对的方向、幅度是否超过该场景同轮 A/A 波动，以及 P95、分配、GC 是否支持同一结论。只在数据支持的指标上描述改善。耗时下降但分配增加时，同时说明两者。
+- **预热检查**查看报告中的“正式采样前后变化”。在每个进程中，对最前和最后各 `⌊正式批数 / 2⌋` 批分别求耗时均值，按 `100 × (1 − 后段 / 前段)` 计算降幅。若多数进程后段明显更快，增加 `--warmup` 后完整复测，同时排查 GC 和温度变化。不要按快慢删减已采样的数据。
 - **结论不确定**时保留实际数值。若配对方向反复变化、效果接近 A/A 波动或环境改变，用相同条件增加 `--cycles` 复测。A/A 最大差异仅描述本次观测，不能作为跨设备固定阈值或统计置信区间。
-- **计数器解读**以进程内 `Debug.getRuntimeStat` 前后差值为准。累计分配量与峰值内存含义不同。GC 耗时可能与脚本执行重叠，不能直接解释为用户可见停顿。P95 取正式样本升序排列后的第 `⌈0.95 × 样本数⌉` 项。
+- **批次统计**先把每批的耗时、分配量和 GC 除以该批调用数。对正式批次的耗时和分配取中位数，对 GC 取均值，阻塞 GC 另列总量。P95 取折算后按耗时升序排列的第 `⌈0.95 × 批数⌉` 项。多次调用一批时只能看到批均值的波动，无法还原单次尾延迟。配对两侧的调用数固定，按批总量算降幅与按调用折算后相同。
+- **计数器解读**以进程内 `Debug.getRuntimeStat` 前后差值为准。累计分配量与峰值内存含义不同。GC 耗时可能与脚本执行重叠，不能直接解释为用户可见停顿。
 
 ## 历史记录
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-18](performance/2026-12-18-extended.md) | 小米 9 SE，ARM64 ART | 新增异步、对象、引擎生命周期与解析共 14 项的 A/A 基线 |
 | [2026-12-18](performance/2026-12-18.md) | 小米 9 SE，ARM64 ART | 首次真机基线。表达式、TypedArray 与协程续体优化的三版对比 |
 | [2026-11 至 2026-12](performance/JVM_HISTORY.md) | 桌面 JVM / JMH | 早期解释器吞吐、数组、对象、环境与调用帧复测 |
 

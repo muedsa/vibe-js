@@ -13,18 +13,9 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from workloads import SOURCES, schedule
+
 HERE = Path(__file__).resolve().parent
-WORK = ("localArithmeticLoop", "bitwiseLoop", "typedArrayBitwiseLoop", "functionCallLoop")
-
-
-def schedule(count, cycles):
-    # 相邻两组互为逆序。三个版本轮流占据各个位置，A/A 用相同顺序但只有一份二进制。
-    orders = ("012", "210", "120", "021", "201", "102") if count == 3 else ("01", "10") * 3
-    for phase in (["aa", "compare"] if count > 1 else ["aa"]):
-        for block, order in enumerate(orders * cycles, 1):
-            for slot in order:
-                build = count - 1 if phase == "aa" else int(slot)
-                yield f"{phase} {block} {slot} {build} " + " ".join(WORK)
 
 
 def package(stream, folder, manifest, plan):
@@ -66,15 +57,13 @@ def verified_host(target, port, fingerprint):
 
 def run(args):
     manifest = json.loads((args.folder / "manifest.json").read_text("utf-8"))
-    count = len(manifest["builds"])
-    if not 1 <= count <= 3:
-        raise ValueError("只支持 1 至 3 个版本")
+    plan = list(schedule(manifest, args.cycles, args.suites))
     directory = Path(tempfile.mkdtemp(prefix="run-", dir=args.folder))
     print(f"结果目录 {directory}", flush=True)
-    plan = list(schedule(count, args.cycles))
     shell = (HERE / "run.sh").read_text("utf-8")
     params = dict(manifest=manifest, cpu=args.cpu, warmup=args.warmup, samples=args.samples,
-                  cycles=args.cycles, plan=plan, script_sha256=hashlib.sha256(shell.encode()).hexdigest())
+                  suites=args.suites, cycles=args.cycles, plan=plan,
+                  script_sha256=hashlib.sha256(shell.encode()).hexdigest())
     (directory / "config.json").write_text(json.dumps(params, indent=2), "utf-8")
     # 临时主机密钥仅用于本次连接，不修改用户的 known_hosts。
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
@@ -83,7 +72,7 @@ def run(args):
             trusted = Path(tmp) / "known_hosts"
             trusted.write_bytes(verified_host(args.target, args.port, args.fingerprint))
         execute(args, directory, manifest, plan, shell, trusted)
-    subprocess.run([sys.executable, HERE / "report.py", directory], check=True)
+    subprocess.run([sys.executable, "-B", HERE / "report.py", directory], check=True)
 
 
 def execute(args, directory, manifest, plan, shell, trusted):
@@ -104,11 +93,14 @@ def execute(args, directory, manifest, plan, shell, trusted):
     cmd += [args.target, shlex.join(remote)]
     with tempfile.TemporaryFile(dir=directory) as payload, (directory / "raw.log").open("wb") as raw:
         package(payload, args.folder, manifest, ("\n".join(plan) + "\n").encode())
+        groups = iter(item.split()[4] for item in plan)
         with subprocess.Popen(cmd, stdin=payload, stdout=subprocess.PIPE) as ssh:
             for line in ssh.stdout:
                 raw.write(line)
                 raw.flush()
-                if not line.startswith((b"S,", b"VM,", b"BATTERY ")):
+                if line.startswith(b"FORK ") and "harnesses" in manifest:
+                    print(line.decode().strip(), next(groups), flush=True)
+                elif not line.startswith((b"S,", b"VM,", b"BATTERY ")):
                     print(line.decode("utf-8", errors="replace").rstrip(), flush=True)
         if ssh.returncode:
             raise RuntimeError(f"SSH 或 ART 异常退出，原始记录在 {directory}")
@@ -120,6 +112,8 @@ if __name__ == "__main__":
     parser.add_argument("target", help="SSH 目标 user@host，默认使用 OpenSSH 已验证的主机密钥")
     parser.add_argument("--port", type=int, default=8022)
     parser.add_argument("--cpu", type=int, default=7)
+    parser.add_argument("--suites", nargs="+", choices=SOURCES, default=["compute"],
+                        help="按传入顺序分进程运行，默认仅 compute")
     trust = parser.add_mutually_exclusive_group()
     trust.add_argument("--known-hosts", type=Path, help="可单独指定受信任的 known_hosts 文件")
     trust.add_argument("--fingerprint", help="在手机上独立核实的 ED25519 主机指纹，包含 SHA256: 前缀")

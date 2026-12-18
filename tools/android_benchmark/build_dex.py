@@ -12,9 +12,11 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+from workloads import SOURCES
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BENCH = ROOT / "vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt"
+BENCH = ROOT / "vibe-js-core/src/jvmBenchmark/kotlin"
 SOURCE = "vibe-js-core/src/commonMain/kotlin"
 
 
@@ -75,12 +77,15 @@ def build(refs, iterations):
     kotlinc = [*java, "-cp", classpath(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                "-no-stdlib", "-no-reflect", "-jvm-target", "1.8", "-nowarn"]
     # 只缩放循环长度。各被测版本共用这一份源码和编译后的基准，避免旧提交缺少新场景。
-    source, n = re.subn(r"const val ITERATIONS = 100_000\b", f"const val ITERATIONS = {iterations}",
-                        BENCH.read_text("utf-8"))
-    if n != 1:
-        raise ValueError("ComputeBenchmark 循环常量已改变，请核对负载和期望结果。")
-    snapshot = out / BENCH.name
-    snapshot.write_text(source, encoding="utf-8", newline="\n")
+    snapshots = {}
+    for suite, filename in SOURCES.items():
+        source = (BENCH / filename).read_text("utf-8")
+        if suite == "compute":
+            source, n = re.subn(r"const val ITERATIONS = 100_000\b", f"const val ITERATIONS = {iterations}", source)
+            if n != 1:
+                raise ValueError("ComputeBenchmark 循环常量已改变，请核对负载和期望结果。")
+        snapshots[suite] = out / filename
+        snapshots[suite].write_text(source, encoding="utf-8", newline="\n")
     engines = []
     for rev in revisions:
         print(f"编译 {rev}", flush=True)
@@ -92,19 +97,21 @@ def build(refs, iterations):
         engines.append(engine)
 
     harness = out / "benchmark.jar"
+    adapter = HERE / "ArtSuite.kt"
     run(*kotlinc, "-cp", classpath([*runtime, *annotations, engines[-1]]),
-        "-Xfriend-paths=" + str(engines[-1]), "-d", harness, snapshot)
+        "-Xfriend-paths=" + str(engines[-1]), "-d", harness, *snapshots.values(), adapter)
     probe = HERE / "ArtBenchmark.java"
     run(jdk / "javac", "-encoding", "UTF-8", "--release", "8", "-Xlint:-options",
         "-cp", classpath([android, harness, *runtime, *annotations]), "-d", out, probe)
     manifest = dict(iterations=iterations, versions=versions, jdk=subprocess.check_output(
         [jdk / "java", "-version"], stderr=subprocess.STDOUT).decode(errors="replace").strip(),
-        build_tools=d8.parents[1].name, min_api=35, harness=sha(snapshot), probe=sha(probe),
+        build_tools=d8.parents[1].name, min_api=35, probe=sha(probe), adapter=sha(adapter),
+        harnesses={suite: sha(path) for suite, path in snapshots.items()},
         runtime={jar.name: sha(jar) for jar in runtime}, builds=[])
     for index, (rev, engine) in enumerate(zip(revisions, engines)):
         target = out / f"{index}.zip"
         print(f"D8 {rev} -> {target.name}", flush=True)
-        # JMH 仅用作编译期注解，手机上直接调用同一个 ComputeBenchmark 实例的方法。
+        # JMH 仅用作编译期注解，手机上直接调用所选基准的方法。
         run(*java, "-cp", d8, "com.android.tools.r8.D8", "--release", "--min-api", "35", "--lib", android,
             "--classpath", annotations[0], "--classpath", annotations[1], "--output", target, engine,
             harness, *sorted(out.glob("ArtBenchmark*.class")), *runtime)

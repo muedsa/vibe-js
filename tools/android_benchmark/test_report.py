@@ -1,0 +1,116 @@
+"""使用合成日志校验计划、拒收条件与统计单位，不依赖手机或 SDK。"""
+
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import report
+from workloads import SOURCES, cases, schedule
+
+
+def manifest(versions=1):
+    return dict(iterations=20000, harnesses=dict.fromkeys(SOURCES, "test"),
+                builds=[dict(commit=f"build-{i}") for i in range(versions)])
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_legacy_compute(self):
+        old = manifest()
+        del old["harnesses"]
+        plan = list(schedule(old, 1, ["compute"]))
+        self.assertEqual(len(plan), 12)
+        self.assertEqual(plan[0], "aa 1 0 0 localArithmeticLoop bitwiseLoop typedArrayBitwiseLoop functionCallLoop")
+        with self.assertRaises(ValueError):
+            list(schedule(old, 1, ["async"]))
+
+    def test_independent_processes_and_balanced_order(self):
+        for count, orders in ((2, ["01", "10"] * 3), (3, ["012", "210", "120", "021", "201", "102"])):
+            suites = ["parsing", "objects"]
+            plan = [s.split()[:5] for s in schedule(manifest(count), 2, suites)]
+            expected = [[phase, str(block), slot, str(count - 1) if phase == "aa" else slot, suite]
+                        for phase in ["aa", "compare"] for block, order in enumerate(orders * 2, 1)
+                        for suite in suites for slot in order]
+            self.assertEqual(plan, expected)
+
+    def test_reject_invalid_selection(self):
+        for suites in ([], ["async", "async"], ["unknown"]):
+            with self.assertRaises(ValueError):
+                list(schedule(manifest(), 1, suites))
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.prepare_log()
+
+    def prepare_log(self, versions=1):
+        spec = manifest(versions)
+        suites = ["async", "lifecycle"]
+        plan = list(schedule(spec, 1, suites))
+        self.config = dict(manifest=spec, cpu=7, cycles=1, warmup=1, samples=3, suites=suites, plan=plan)
+        battery = 'BATTERY {"percentage":80,"plugged":"UNPLUGGED"}'
+        lines = [f"{i}.zip: OK" for i in range(versions)]
+        lines += ["plan: OK", "DEVICE test", "CPU 7 test 1000"]
+        for item in plan:
+            phase, block, slot, build, suite, *_ = item.split()
+            lines.extend([f"FORK {phase} {block} {slot} {build}", battery, "START 30000 25000 1000 1000 0",
+                          "VM,2.1.0,aarch64,201326592"])
+            for name, case in cases(spec["iterations"]).items():
+                if case.suite != suite:
+                    continue
+                # 预热特意设置极端值。对比时第一个版本固定消耗双倍时间与分配量。
+                factor = 2 if phase == "compare" and build == "0" else 1
+                for index, ms in enumerate((1000, 1, 2, 3)):
+                    lines.append(f"S,{name},{index},{ms * 1000000 * case.calls * factor},{2**20 * case.calls * factor},"
+                                 f"1,2,0,0,{case.expected},{case.calls}")
+            lines.append("END 32000 27000 1000 1000")
+        self.log = "\n".join([*lines, battery, "COMPLETE", "CLEAN", ""])
+        (self.folder / "raw.log").write_text(self.log, "utf-8")
+        (self.folder / "config.json").write_text(json.dumps(self.config), "utf-8")
+
+    def test_normalize_batches_and_exclude_warmup(self):
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("Promise 链 | 36 | 16 | 2.0000 | 3.0000 | 1.00000 | 0.06250 | 0.1250", result)
+        self.assertIn("Promise 链 | -200.00% | 0/12", result)
+        self.assertNotIn("每次调用循环", result)
+        with (self.folder / "pairs.csv").open(encoding="utf-8-sig") as file:
+            pairs = list(csv.DictReader(file))
+        self.assertEqual(len(pairs), 6 * 6)
+        self.assertTrue(all(float(pair["aa_abs_pct"]) == 0 for pair in pairs))
+
+    def test_compare_versions_by_slot_even_when_order_reverses(self):
+        self.prepare_log(2)
+        report.summary(self.folder)
+        with (self.folder / "pairs.csv").open(encoding="utf-8-sig") as file:
+            pairs = list(csv.DictReader(file))
+        self.assertEqual(len(pairs), 6 * 6)
+        for pair in pairs:
+            self.assertEqual(float(pair["aa_abs_pct"]), 0)
+            self.assertEqual(float(pair["time_drop_pct"]), 50)
+            self.assertEqual(float(pair["alloc_drop_pct"]), 50)
+
+    def test_reject_retry_without_counter_failure(self):
+        invalid = self.log.replace("START ", "RETRY 30000 25000 1000 1000 0\n"
+                                             "REJECTED INVALID_ALLOCATION promiseChain 1 100 101\nSTART ", 1)
+        (self.folder / "raw.log").write_text(invalid, "utf-8")
+        with self.assertRaisesRegex(ValueError, "分配计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_reject_bad_sample_or_incomplete_plan(self):
+        for original, bad in [(",100,16\n", ",0,16\n"), (",100,16\n", ",100,8\n"),
+                              ("S,promiseChain,1,", "S,promiseChain,2,"),
+                              (",16777216,", ",0,"), ("CLEAN", "")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                (self.folder / "raw.log").write_text(self.log.replace(original, bad, 1), "utf-8")
+                report.parse(self.folder, self.config)
+        with self.assertRaisesRegex(ValueError, "测量计划"):
+            report.parse(self.folder, dict(self.config, plan=self.config["plan"][:-1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

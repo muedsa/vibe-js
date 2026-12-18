@@ -9,9 +9,9 @@ from itertools import combinations
 from pathlib import Path
 from statistics import mean, median
 
+from workloads import schedule, select
+
 METRICS = ("ns", "bytes", "gc", "gc_ms", "blocking_gc", "blocking_ms", "result")
-NAMES = {"localArithmeticLoop": "局部算术", "bitwiseLoop": "位运算",
-         "typedArrayBitwiseLoop": "TypedArray 位运算", "functionCallLoop": "函数调用"}
 
 
 def require(condition, reason):
@@ -20,8 +20,13 @@ def require(condition, reason):
 
 
 def parse(folder, config):
-    builds = config["manifest"]["builds"]
-    n = config["manifest"]["iterations"]
+    manifest = config["manifest"]
+    builds = manifest["builds"]
+    legacy = "harnesses" not in manifest
+    suites = config.get("suites", ["compute"])
+    catalog = select(manifest, suites)
+    require(config["plan"] == list(schedule(manifest, config["cycles"], suites)), "测量计划不完整或顺序不匹配")
+    require(1 <= config["warmup"] <= 50 and 3 <= config["samples"] <= 50, "预热或采样批数异常")
     lines = iter((folder / "raw.log").read_text("utf-8").splitlines())
 
     def take(prefix):
@@ -35,15 +40,10 @@ def parse(folder, config):
     cpu, governor, max_freq = take("CPU ").split()
     require(int(cpu) == config["cpu"], "CPU 不匹配")
     rows, forks = [], []
-    expected = {"localArithmeticLoop": n * (n - 1) // 2, "functionCallLoop": n,
-                "bitwiseLoop": 120 * n, "typedArrayBitwiseLoop": 120 * n}
-    seen = set()
     for item in config["plan"]:
-        phase, block, slot, build, *jobs = item.split()
-        key = (phase, int(block), int(slot))
-        require(key not in seen and jobs == list(NAMES), "测量计划中有重复进程或场景不匹配")
-        require(int(build) == (len(builds) - 1 if phase == "aa" else int(slot)), "测量阶段与版本不符")
-        seen.add(key)
+        phase, block, slot, build, first, *_ = item.split()
+        suite = "compute" if legacy else first
+        jobs = [name for name, case in catalog.items() if case.suite == suite]
         require(take("FORK ") == " ".join(item.split()[:4]), "测量顺序不匹配")
         battery = json.loads(take("BATTERY "))
         start = take("")
@@ -60,26 +60,24 @@ def parse(folder, config):
         require(start.startswith("START "), "缺少进程启动信息")
         t0, b0, f0, cap0, cool = map(int, start.split()[1:])
         vm = take("VM,")
-        meta = dict(phase=phase, block=int(block), slot=int(slot), commit=builds[int(build)]["commit"],
+        meta = dict(phase=phase, block=int(block), slot=int(slot), suite=suite, commit=builds[int(build)]["commit"],
                     vm=vm, battery=battery["percentage"], plugged=battery["plugged"], cool_s=2 * cool, retry=retry,
                     start_cpu_mC=t0, start_battery_mC=b0, start_kHz=f0, start_cap_kHz=cap0)
         for job in jobs:
             for k in range(1 - config["warmup"], config["samples"] + 1):
                 name, index, *values = take("S,").split(",")
                 require((name, int(index)) == (job, k), "场景或采样编号错误")
+                calls = 1 if legacy else int(values.pop())
+                require(calls == catalog[job].calls, f"{job} 批次调用数错误")
                 metrics = dict(zip(METRICS, map(int, values), strict=True))
-                require(metrics["result"] == expected[name] and min(metrics.values()) >= 0
+                require(metrics["result"] == catalog[job].expected and min(metrics.values()) >= 0
                         and metrics["ns"] and metrics["bytes"], f"{job} 结果或计数异常")
                 rows.append(dict(phase=phase, block=int(block), slot=int(slot), commit=meta["commit"],
-                                 work=name, sample=k, **metrics))
+                                 suite=suite, work=name, sample=k, calls=calls, **metrics))
         t1, b1, f1, cap1 = map(int, take("END ").split())
         require(0 < t0 <= 45000 and 0 < b0 <= 38000 and 0 < t1 <= 65000 and 0 < b1 <= 40000, "温度超限")
         meta.update(end_cpu_mC=t1, end_battery_mC=b1, end_kHz=f1, end_cap_kHz=cap1)
         forks.append(meta)
-    phases = ["aa", "compare"] if len(builds) > 1 else ["aa"]
-    require(seen == {(phase, block, slot) for phase in phases
-                     for block in range(1, 6 * config["cycles"] + 1)
-                     for slot in range(max(2, len(builds)))}, "测量计划不完整")
     last = json.loads(take("BATTERY "))
     require(take("COMPLETE") == "" and take("CLEAN") == "" and next(lines, None) is None, "日志不完整")
     require(len({f["vm"] for f in forks}) == 1, "ART 环境变化")
@@ -107,8 +105,10 @@ def summary(folder):
     builds = [b["commit"] for b in config["manifest"]["builds"]]
     slots = range(max(2, len(builds)))
     blocks = range(1, 6 * config["cycles"] + 1)
-    jobs = config["plan"][0].split()[4:]
+    suites = config.get("suites", ["compute"])
+    jobs = select(config["manifest"], suites)
     iterations = config["manifest"]["iterations"]
+    compute = f"计算场景每次调用循环 {iterations} 次。" if "compute" in suites else ""
 
     def temperatures(sensor):
         values = [r[f"{edge}_{sensor}_mC"] / 1000 for r in forks for edge in ("start", "end")]
@@ -117,32 +117,46 @@ def summary(folder):
     out = ["# Android ART 真机基准", "", info, "",
            f"各进程开始和结束时，最热 CPU 传感器为 {temperatures('cpu')}，电池为 {temperatures('battery')}。"
            "这些是边界采样，进程内频率仍可动态调整。", "",
-           f"每次调用循环 {iterations} 次，每进程每场景预热 {config['warmup']} 次、采样 {config['samples']} 次。"
+           f"基准组 {'、'.join(suites)} 各自独立启动进程。{compute}"
+           f"每进程每场景预热 {config['warmup']} 批、采样 {config['samples']} 批。"
            f"每阶段 {len(blocks)} 组，共 {len(forks)} 个有效进程，因计数异常废弃并重跑 {sum(f['retry'] for f in forks)} 个。"
            f"A/A 复用 {builds[-1][:7]} 的同一份 DEX。", "",
-           "## 预热后的调用", "", "| 阶段 | 提交 | 场景 | 次数 | 中位 ms | P95 ms | 分配中位 MiB | 平均 GC 次数 | 平均 GC ms | 阻塞 GC 总次数 | 阻塞 GC 总 ms |",
-           "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+           "## 预热后的调用", "",
+           "耗时和分配先按批次除以调用数，再对批均值取中位数或 P95。多次调用一批时，P95 不能代表单次调用尾延迟。"
+           "平均 GC 指标按调用折算，阻塞 GC 保留总量。", "",
+           "| 阶段 | 提交 | 场景 | 批数 | 调用/批 | 中位 ms | P95 ms | 分配中位 MiB | 平均 GC 次数 | 平均 GC ms | 阻塞 GC 总次数 | 阻塞 GC 总 ms |",
+           "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     measured = [r for r in rows if r["sample"] > 0]
     grouped = defaultdict(list)
     for row in measured:
         grouped[row["phase"], row["block"], row["slot"], row["work"]].append(row)
+    half = config["samples"] // 2
+    drift = ["", "## 正式采样前后变化", "",
+             f"每个进程比较最前和最后各 {half} 批的平均耗时，计算 100 × (1 − 后段 / 前段)。"
+             "正值表示后段更快。若多数进程同向变化，需结合预热、GC 与温度记录复核，保留全部正式样本。", "",
+             "| 阶段 | 提交 | 场景 | 后段耗时降幅中位数 | 后段更快的进程 |", "|---|---|---|---:|---:|"]
     spread = ["", "## 分配计数波动", "",
-              "相邻调用的分配增量可能一低一高。保留所有有效读数，同时展示同一进程内多次调用的平均值范围。", "",
-              "| 阶段 | 提交 | 场景 | 单次分配范围 MiB | 各进程平均分配范围 MiB |",
+              "相邻批次的分配增量可能一低一高。保留所有有效读数，按调用折算后分别展示批均值和进程均值的范围。", "",
+              "| 阶段 | 提交 | 场景 | 各批平均分配范围 MiB | 各进程平均分配范围 MiB |",
               "|---|---|---|---:|---:|"]
     for phase, build in [("aa", builds[-1])] + ([("compare", b) for b in builds] if len(builds) > 1 else []):
-        for job in jobs:
+        for job, case in jobs.items():
             data = [r for r in measured if r["phase"] == phase and r["work"] == job and r["commit"] == build]
-            times = sorted(r["ns"] / 1e6 for r in data)
+            times = sorted(r["ns"] / case.calls / 1e6 for r in data)
             stage = "A/A" if phase == "aa" else "对比"
-            sizes = [r["bytes"] / 2**20 for r in data]
-            process_sizes = [mean(r["bytes"] for r in group) / 2**20 for group in grouped.values()
-                             if group[0]["phase"] == phase and group[0]["work"] == job and group[0]["commit"] == build]
-            spread.append(f"| {stage} | {build[:7]} | {NAMES[job]} | {min(sizes):.3f}–{max(sizes):.3f} | "
-                          f"{min(process_sizes):.3f}–{max(process_sizes):.3f} |")
-            out.append(f"| {stage} | {build[:7]} | {NAMES[job]} | {len(data)} | {median(times):.2f} | "
-                       f"{times[math.ceil(.95 * len(times)) - 1]:.2f} | {median(sizes):.3f} | "
-                       f"{mean(r['gc'] for r in data):.2f} | {mean(r['gc_ms'] for r in data):.2f} | "
+            sizes = [r["bytes"] / case.calls / 2**20 for r in data]
+            processes = [group for group in grouped.values()
+                         if group[0]["phase"] == phase and group[0]["work"] == job and group[0]["commit"] == build]
+            changes = [100 * (1 - sum(r["ns"] for r in group[-half:]) / sum(r["ns"] for r in group[:half]))
+                       for group in processes]
+            drift.append(f"| {stage} | {build[:7]} | {case.title} | {median(changes):+.2f}% | "
+                         f"{sum(change > 0 for change in changes)}/{len(changes)} |")
+            process_sizes = [mean(r["bytes"] for r in group) / case.calls / 2**20 for group in processes]
+            spread.append(f"| {stage} | {build[:7]} | {case.title} | {min(sizes):.5f}–{max(sizes):.5f} | "
+                          f"{min(process_sizes):.5f}–{max(process_sizes):.5f} |")
+            out.append(f"| {stage} | {build[:7]} | {case.title} | {len(data)} | {case.calls} | {median(times):.4f} | "
+                       f"{times[math.ceil(.95 * len(times)) - 1]:.4f} | {median(sizes):.5f} | "
+                       f"{mean(r['gc'] for r in data) / case.calls:.5f} | {mean(r['gc_ms'] for r in data) / case.calls:.4f} | "
                        f"{sum(r['blocking_gc'] for r in data)} | {sum(r['blocking_ms'] for r in data)} |")
     out += ["", "## 同组配对", "",
             "每个进程先求正式样本均值，同组按 100 × (1 − 后者 / 前者) 算降幅，再取各组中位数。正值表示减少。"
@@ -161,7 +175,7 @@ def summary(folder):
             noise = list(map(abs, deltas("aa", job, a, b, "ns")))
             memory_noise = list(map(abs, deltas("aa", job, a, b, "bytes")))
             label = f"{builds[a][:7]} → {builds[b][:7]}" if len(builds) > 1 else "A/A"
-            line = f"| {label} | {NAMES[job]} | {median(noise):.2f}% | {max(noise):.2f}% |"
+            line = f"| {label} | {jobs[job].title} | {median(noise):.2f}% | {max(noise):.2f}% |"
             if len(builds) > 1:
                 speed = deltas("compare", job, a, b, "ns")
                 alloc = deltas("compare", job, a, b, "bytes")
@@ -174,17 +188,19 @@ def summary(folder):
                                       time_drop_pct=ms, alloc_drop_pct=size, alloc_median_drop_pct=robust[i - 1]))
             else:
                 line += f" — | — | {max(memory_noise):.3f}% | — |"
+                for i, aa, mem in zip(blocks, noise, memory_noise, strict=True):
+                    pairs.append(dict(pair=label, work=job, block=i, aa_abs_pct=aa, aa_alloc_abs_pct=mem))
             out.append(line)
-    if pairs:
-        export(folder / "pairs.csv", pairs)
+    export(folder / "pairs.csv", pairs)
+    if sensitivity:
         out += ["", "将进程内分配量的均值改为中位数复算后，"
                 f"各场景、各版本配对的分配降幅与上表最多相差 {max(sensitivity):.3f} 个百分点。"]
-    out += spread
+    out += drift + spread
     out += ["", "## 如何复核", "",
-            "- 各版本复用 ComputeBenchmark 的预解析脚本，ART 显式开启 JIT。计时不含 SSH、进程启动和脚本解析。",
-            "- 分配量为进程累计分配增量，GC 耗时不等于应用停顿。P95 取升序排列后第 ⌈0.95 × 样本数⌉ 项。",
+            "- 各版本使用同一份基准，ART 显式开启 JIT。计时不含 SSH、进程启动和基准准备。解析和初始化仅在相应场景计入。",
+            "- 分配量为进程累计分配增量，GC 耗时不等于应用停顿。P95 取升序排列后第 ⌈0.95 × 批数⌉ 项。",
             "- [原始日志](raw.log) · [版本与顺序](config.json) · [环境记录](processes.csv) · "
-            "[调用样本](samples.csv)（编号小于等于零为预热）" + (" · [配对数据](pairs.csv)" if pairs else ""), ""]
+            "[批次总量](samples.csv)（编号小于等于零为预热） · [配对数据](pairs.csv)", ""]
     (folder / "report.md").write_text("\n".join(out), encoding="utf-8")
     print(folder / "report.md")
 

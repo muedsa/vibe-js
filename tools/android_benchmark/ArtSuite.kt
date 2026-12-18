@@ -1,0 +1,100 @@
+import benchmark.AsyncBenchmark
+import benchmark.ComputeBenchmark
+import benchmark.EngineLifecycleBenchmark
+import benchmark.ObjectEnvironmentBenchmark
+import benchmark.ParsingBenchmark
+import com.muedsa.js.runtime.Engine
+import com.muedsa.js.runtime.value.JSNumber
+import com.muedsa.js.runtime.value.JSPromise
+import com.muedsa.js.runtime.value.JSValue
+import kotlinx.coroutines.runBlocking
+
+/** 每个 ART 进程只初始化所选基准。保持 JVM 基准原有的引擎和 AST 复用边界。 */
+internal class ArtSuite(suite: String) : AutoCloseable {
+    private val bench = when (suite) {
+        "compute" -> ComputeBenchmark().apply { setUp() }
+        "async" -> AsyncBenchmark().apply { setUp() }
+        "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
+        "lifecycle" -> EngineLifecycleBenchmark()
+        "parsing" -> ParsingBenchmark().apply { setUp() }
+        else -> error("未知基准组 $suite")
+    }
+
+    override fun close() {
+        when (bench) {
+            is ComputeBenchmark -> bench.tearDown()
+            is AsyncBenchmark -> bench.tearDown()
+            is ObjectEnvironmentBenchmark -> bench.tearDown()
+            is ParsingBenchmark -> bench.tearDown()
+        }
+    }
+
+    inner class Batch(val name: String, val calls: Int, private val expected: Long) {
+        // 复用结果缓冲区，避免装箱或持有整批解析树。每次调用都要校验，不能只检查最后一次。
+        private val results = DoubleArray(calls)
+        private val engines = if (name == "engineCreate") arrayOfNulls<Engine>(calls) else null
+
+        private inline fun record(call: () -> Double) {
+            repeat(calls) { results[it] = call() }
+        }
+
+        // 在下一次调用前读取落定结果，避免后续调用冲刷微任务，掩盖本次调用提前返回的问题。
+        private fun JSValue.fulfilledNumber(): Double {
+            val promise = this as JSPromise
+            return if (promise.state == JSPromise.State.FULFILLED) (promise.result as JSNumber).value else Double.NaN
+        }
+
+        fun measure() = when (bench) {
+            is ComputeBenchmark -> when (name) {
+                "localArithmeticLoop" -> record { bench.localArithmeticLoop() }
+                "bitwiseLoop" -> record { bench.bitwiseLoop() }
+                "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
+                "functionCallLoop" -> record { bench.functionCallLoop() }
+                else -> error(name)
+            }
+            is AsyncBenchmark -> when (name) {
+                "promiseChain" -> record { bench.promiseChain().fulfilledNumber() }
+                "asyncAwait" -> record { bench.asyncAwait().fulfilledNumber() }
+                "microtaskStorm" -> record { bench.microtaskStorm().fulfilledNumber() }
+                else -> error(name)
+            }
+            is ObjectEnvironmentBenchmark -> when (name) {
+                "objectCreate" -> record { (bench.objectCreate() as JSNumber).value }
+                "propertyGet" -> record { (bench.propertyGet() as JSNumber).value }
+                "propertySet" -> record { (bench.propertySet() as JSNumber).value }
+                "closureLookup" -> record { (bench.closureLookup() as JSNumber).value }
+                else -> error(name)
+            }
+            is EngineLifecycleBenchmark -> when (name) {
+                "engineCreate" -> repeat(calls) { engines!![it] = bench.engineCreate() }
+                "engineCreateClose" -> record { if (bench.engineCreateClose()) 1.0 else 0.0 }
+                "engineRunAndClose" -> record { bench.engineRunAndClose() }
+                else -> error(name)
+            }
+            is ParsingBenchmark -> when (name) {
+                "parseOnly" -> record { bench.parseOnly().body.size.toDouble() }
+                "runSource" -> record { bench.runSource() }
+                "runParsed" -> record { bench.runParsed() }
+                "runCached" -> record { bench.runCached() }
+                else -> error(name)
+            }
+            else -> error("未知基准 $bench")
+        }
+
+        fun verify(): Long {
+            // 仅创建场景的关闭操作放在计时和 ART 计数区间外。
+            if (engines != null) runBlocking {
+                repeat(calls) {
+                    val engine = checkNotNull(engines[it])
+                    results[it] = if (engine.eventLoop.isClosed) 0.0 else 1.0
+                    engine.close()
+                    engines[it] = null
+                }
+            }
+            results.forEachIndexed { i, value ->
+                check(value == expected.toDouble()) { "$name[$i] 期望 $expected，实际 $value" }
+            }
+            return results.last().toLong()
+        }
+    }
+}

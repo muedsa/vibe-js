@@ -1,0 +1,79 @@
+"""真机场景清单。每批调用次数固定，避免短操作的分配量低于 ART 计数器的更新粒度。"""
+
+from typing import NamedTuple
+
+SOURCES = {
+    "compute": "ComputeBenchmark.kt",
+    "async": "AsyncBenchmark.kt",
+    "objects": "ObjectEnvironmentBenchmark.kt",
+    "lifecycle": "EngineLifecycleBenchmark.kt",
+    "parsing": "ParsingBenchmark.kt",
+}
+
+
+class Case(NamedTuple):
+    suite: str
+    title: str
+    calls: int
+    expected: int
+
+
+def cases(n):
+    # n 只替换 ComputeBenchmark 的循环常量，位运算每连续 16 次恰好累加 1920。
+    if n not in (10000, 20000, 50000, 100000):
+        raise ValueError("不支持的计算循环次数")
+    return {
+        "localArithmeticLoop": Case("compute", "局部算术", 1, n * (n - 1) // 2),
+        "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
+        "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
+        "functionCallLoop": Case("compute", "函数调用", 1, n),
+        "promiseChain": Case("async", "Promise 链", 16, 100),
+        "asyncAwait": Case("async", "async/await", 16, 4950),
+        "microtaskStorm": Case("async", "独立微任务", 2, 1000),
+        "objectCreate": Case("objects", "对象字面量", 512, 6),
+        "propertyGet": Case("objects", "属性读取", 8, 1000),
+        "propertySet": Case("objects", "属性写入", 8, 999),
+        "closureLookup": Case("objects", "闭包变量查找", 4, 10000),
+        "engineCreate": Case("lifecycle", "创建引擎", 8, 1),
+        "engineCreateClose": Case("lifecycle", "创建并关闭", 8, 1),
+        "engineRunAndClose": Case("lifecycle", "创建、执行并关闭", 8, 7),
+        "parseOnly": Case("parsing", "仅解析", 512, 3),
+        "runSource": Case("parsing", "源码执行", 32, 4950),
+        "runParsed": Case("parsing", "复用 AST", 32, 4950),
+        "runCached": Case("parsing", "命中解析缓存", 32, 4950),
+    }
+
+
+def select(manifest, suites):
+    if not suites or len(set(suites)) != len(suites) or not set(suites) <= SOURCES.keys():
+        raise ValueError("基准组为空、重复或未知")
+    if "harnesses" not in manifest:
+        if list(suites) != ["compute"]:
+            raise ValueError("旧 DEX 只支持 compute，请重新构建")
+    elif not set(suites) <= manifest["harnesses"].keys():
+        raise ValueError("构建清单缺少所选基准的源码摘要")
+    catalog = cases(manifest["iterations"])
+    return {name: case for suite in suites for name, case in catalog.items() if case.suite == suite}
+
+
+def schedule(manifest, cycles, suites):
+    count = len(manifest["builds"])
+    if not 1 <= count <= 3 or not 1 <= cycles <= 10:
+        raise ValueError("只支持 1 至 3 个版本、1 至 10 轮")
+    catalog = select(manifest, suites)
+    groups = []
+    for suite in suites:
+        jobs = {name: case for name, case in catalog.items() if case.suite == suite}
+        # 旧探针只接收方法名。新探针逐批回传调用数和实际结果，报告端独立校验。
+        args = ([suite, *(f"{name}:{c.calls}:{c.expected}" for name, c in jobs.items())]
+                if "harnesses" in manifest else list(jobs))
+        groups.append(" ".join(args))
+    # 相邻两组互为逆序。A/A 使用相同位置顺序，始终加载最后一个提交的同一份 DEX。
+    orders = ("012", "210", "120", "021", "201", "102") if count == 3 else ("01", "10") * 3
+    for phase in (["aa", "compare"] if count > 1 else ["aa"]):
+        for block, order in enumerate(orders * cycles, 1):
+            # 每个基准组独占进程，同组的版本紧邻执行。
+            for group in groups:
+                for slot in order:
+                    build = count - 1 if phase == "aa" else int(slot)
+                    yield f"{phase} {block} {slot} {build} {group}"

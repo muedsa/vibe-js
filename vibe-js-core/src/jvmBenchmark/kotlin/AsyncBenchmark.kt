@@ -15,6 +15,7 @@ import kotlinx.benchmark.State
 import kotlinx.benchmark.TearDown
 import kotlinx.benchmark.Warmup
 import kotlinx.coroutines.runBlocking
+import org.intellij.lang.annotations.Language
 
 /**
  * 异步与事件循环基准。
@@ -37,33 +38,43 @@ open class AsyncBenchmark {
     @Setup
     open fun setUp() {
         engine = Engine()
-        promiseChain = engine.parse(
-            """
-                var p = Promise.resolve(0);
-                for (var i = 0; i < 100; i++) {
-                  p = p.then(function (value) { return value + 1; });
-                }
-                0;
-            """.trimIndent()
-        )
-        asyncAwait = engine.parse(
-            """
-                async function run() {
-                  var sum = 0;
-                  for (var i = 0; i < 100; i++) { sum += await Promise.resolve(i); }
-                  return sum;
-                }
-                run();
-            """.trimIndent()
-        )
-        microtaskStorm = engine.parse(
-            """
-                for (var i = 0; i < 1000; i++) {
-                  Promise.resolve(i).then(function () {});
-                }
-                0;
-            """.trimIndent()
-        )
+        // 返回最终 Promise，让真机探针在计时结束后核实回调确实执行完毕。
+        @Language("JavaScript")
+        val chain = """
+            var p = Promise.resolve(0);
+            for (var i = 0; i < 100; i++) {
+              p = p.then(function (value) {
+                return value + 1;
+              });
+            }
+            p;
+        """.trimIndent()
+        promiseChain = engine.parse(chain)
+        @Language("JavaScript")
+        val awaitSource = """
+            async function run() {
+              var sum = 0;
+              for (var i = 0; i < 100; i++) {
+                sum += await Promise.resolve(i);
+              }
+              return sum;
+            }
+            run();
+        """.trimIndent()
+        asyncAwait = engine.parse(awaitSource)
+        // 每个回调独立排队，最后一个回调返回实际完成数，不把任务串成 then 链。
+        @Language("JavaScript")
+        val storm = """
+            var completed = 0;
+            var last;
+            for (var i = 0; i < 1000; i++) {
+              last = Promise.resolve(i).then(function () {
+                return ++completed;
+              });
+            }
+            last;
+        """.trimIndent()
+        microtaskStorm = engine.parse(storm)
     }
 
     @TearDown
