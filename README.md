@@ -416,6 +416,8 @@ lexer -> parser -> AST (Program / ModuleProgram)
 构建使用 **JDK 21**（Gradle 9.9.0 要求运行 JVM 17–27）。发布的 JVM 字节码 target 为 **1.8**，因此
 JVM 产物最低运行 **Java 8**；Android `minSdk` 为 **24**。本机或 CI 只升级构建 JDK 不会改变产物运行门槛。
 
+**性能验证**以同一台 Android 真机上的 ART 交叉测试为主。[性能基线与复测方法](docs/PERFORMANCE.md)列出设备要求、复现命令和[历次测量记录](docs/PERFORMANCE.md#历史记录)。下方 JVM 基准用于补充观测。
+
 ```bash
 # 核心
 ./gradlew :vibe-js-core:jvmTest
@@ -431,10 +433,10 @@ JVM 产物最低运行 **Java 8**；Android `minSdk` 为 **24**。本机或 CI �
 ./gradlew :vibe-js-core:mingwX64Test
 ./gradlew :vibe-js-host:mingwX64Test
 
-# 基准测试：环境记录 + 全量运行（约 1.5 分钟）
+# JVM 基准的环境记录和全量运行
 ./gradlew :vibe-js-core:benchmarkEnvironment
 ./gradlew :vibe-js-core:jvmBenchmarkBenchmark
-# 只跑某一组（八组见 docs/ARCHITECTURE.md §9.1）
+# 按类名选择一组 JVM 基准
 ./gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=CollectionBenchmark
 ./gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ModuleBenchmark
 
@@ -508,6 +510,7 @@ JVM 产物最低运行 **Java 8**；Android `minSdk` 为 **24**。本机或 CI �
 - `vibe-js-conformance/`（Gradle 模块 `:vibe-js-conformance`）
   - JVM-only 一致性基线：test262-parser-tests（脚本 + 模块）运行器、语料下载与报告生成
   - `docs/CONFORMANCE.md`：基线数字、已知缺口与推进顺序
+- [tools/android_benchmark/](tools/android_benchmark/) 提供 Android 真机构建、采样与报告工具。
 
 ## 阶段状态
 

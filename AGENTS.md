@@ -39,18 +39,21 @@
 
 - 修改核心或宿主后运行对应测试；涉及值模型、容器或调度时补跑 JS/Wasm。
 - 修改 parser、运行时语义或语料相关逻辑后运行对应的 strict 门禁。
+- 优化解释器执行、对象分配、协程调度或缓存时，按 `docs/PERFORMANCE.md` 在同一台 Android 真机上先测 A/A 波动，再用相同负载交叉比较优化前后的提交。核对计算结果、耗时、分配量和 GC，说明异常与覆盖范围。缺少真机数据时明确标注未验证。
+- 重要优化经复核后，手工整理有日期的性能记录，更新索引和适用的基线。区分 Android 真机、模拟器与桌面 JVM 的结果。不得提交设备连接信息、凭据或原始采样文件。
 - `commonTest` 使用 `runTest` 与虚拟时间；禁止 `Thread.sleep`、真实时钟、系统时区/locale 依赖或哈希遍历顺序断言。
 - 测试（含 `commonTest`、差分与门禁用例）中的多行 JavaScript 源码统一使用 `"""...""".trimIndent()` 原始字符串，并按 JavaScript 格式化：每条语句独立成行、块缩进 2 空格、运算符与逗号后保留空格；不得用 `\n` 转义或相邻字符串 `+` 拼接构造多行脚本。`DifferentialCase` / `AsyncDifferentialCase` 等差分用例的 `source` 同样适用；单行脚本可以保留普通字符串；如果用例内容中需要使用 `$`，使用多美元字符串插值 `$$"""..."""`（单个 `$` 为字面量，确需 Kotlin 插值写 `$${...}`），不要用 `${'$'}` 或 `\$` 转义。
 - 使用原始字符串的用例，如果内容可以用 `@Language()` 注解标记，应在承载该字符串的参数或属性上标注其语言；JavaScript 用例使用 `@Language("JavaScript")`（`org.intellij.lang.annotations.Language`）。
 - 门禁/allowlist 只能逐条、带原因地调整；禁止用目录、后缀或通配符扩大排除。
 - 不得提交 `build/`、`corpus/`、生成的报告；真实库必须固定版本与 URL。
-- 对外数字以 `docs/CONFORMANCE.md` 为准；AGENTS.md 不维护基线数字。
+- 一致性数字以 `docs/CONFORMANCE.md` 为准，性能数字以 `docs/PERFORMANCE.md` 及其引用的记录为准。AGENTS.md 不维护基线数字。
 
 ## 文档分工
 
 - `README.md`：功能、用法与阶段说明。
 - `docs/ARCHITECTURE.md`：内核设计与执行流程。
 - `docs/COMPATIBILITY.md`：兼容性矩阵与已知差异。
-- `docs/CONFORMANCE.md`：基线数字、门禁与推进顺序。
+- `docs/CONFORMANCE.md` 维护一致性基线、门禁与推进顺序。
+- `docs/PERFORMANCE.md` 维护性能测试方法、当前真机基线与历史索引。经复核的测量记录归档到 `docs/performance/`。
 - `docs/OPTIMIZATION_ROADMAP.md`：后续任务、优先级与无计划项。
 - `AGENTS.md`：只写规则约束，不重复功能清单、目录结构、命令列表、基线数字或实现细节。

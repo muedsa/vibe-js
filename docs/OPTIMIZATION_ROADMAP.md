@@ -1,6 +1,6 @@
 # 后续路线（未完成工作）
 
-> 更新：2026-11-19。代码基线：见最近提交。
+> 一致性基线更新于 2026-11-19。[性能观测方法](PERFORMANCE.md)更新于 2026-12-18。
 >
 > 本文只列**尚未完成**的工作。已实现能力只作为后续工作的依赖与不可破坏契约出现，不逐项重复。
 >
@@ -77,7 +77,7 @@
 | 0 | `S6.2` | 门禁维护 | P0（维护） | 1–2 / 批 | 核心、语料、依赖变更后 | parser/Test262/真实库/差分 strict 全绿；allowlist 可审计 |
 | 1 | `ES2016+` | 后 ES2015 语言特性基线 | P0 | 2–4 / 批 | 新版本特性/覆盖批次 | `test262Es2016PlusConformance` 持续扩展；strict 全绿；缺口逐条可审计 |
 | 2 | `S2.2-B5` | 运行时边界覆盖 | P1 | 2–4 | 下一批覆盖扩展 | 新增 5–10 条无 DOM 边界用例，或 3–5 个有新增特性的 UMD 库；strict 全绿 |
-| 3 | `S5.2` | 性能复测（只观测） | P2（观测） | 1–2 / 次 | 重大运行时改动、性能反馈 | 重跑八组基准；报告落盘；不做优化承诺 |
+| 3 | `S5.2` | 性能复测（只观测） | P2（观测） | 1–2 / 次 | 重大运行时改动、性能反馈 | 在 Android 真机上测量噪声、对比提交并复核结果，按需补充 JVM 观测 |
 
 > `S5.2` 不产生 B2 排期；`B2` 仍为无计划。
 
@@ -105,8 +105,8 @@
 
 `S5.2`
 
-- 只做测量与报告；
-- B2 不恢复，避免把优化重新拉回排期。
+- 依据[真机基线和历史记录](PERFORMANCE.md)复测受影响的执行路径。
+- 观测结果用于判断回退和验证收益，B2 仍无计划。
 
 ## 5. 任务示例（当前维护/观测项）
 
@@ -142,6 +142,12 @@ console.log(JSON.stringify(_.chunk([1, 2, 3, 4], 2))); // [[1,2],[3,4]]
 
 ### 5.3 S5.2 性能复测
 
+1. 选择能覆盖本次改动的负载和可验证的计算结果。当前真机工具覆盖局部算术、位运算、TypedArray 位运算和函数调用。涉及解析、模块、异步调度等路径时，另选直接覆盖目标的用例。
+2. 按[真机复测步骤](PERFORMANCE.md#真机复测)固定设备、运行时和负载。先用同一份 DEX 做 A/A，再让各提交交替运行。结合配对差异、分配量和 GC 判读结果。
+3. 复核异常、采样顺序和环境记录。将重要结果整理到 `docs/performance/` 并更新[性能索引](PERFORMANCE.md#历史记录)。工具生成的报告留在本地。
+
+下列脚本与引擎创建示例可用于定位其他性能问题，需单独注明测量条件。
+
 ```js
 // 属性读取
 const object = { x: 1 };
@@ -167,7 +173,7 @@ repeat(100) {
 }
 ```
 
-产物：`benchmarkEnvironment` + `jvmBenchmarkBenchmark` 报告，标注 JDK/OS/CPU/内存/GC 与 commit，只做纵向对比；模块路径用 `-PbenchmarkFilter=ModuleBenchmark` 单独观测。
+桌面 JVM 可通过 `benchmarkEnvironment` 和 `jvmBenchmarkBenchmark` 补充观测。记录 JDK、OS、CPU、内存、GC 和提交号，模块路径可用 `-PbenchmarkFilter=ModuleBenchmark` 单独测量。[历次 JVM 数据](performance/JVM_HISTORY.md)按原有环境保留。
 
 ## 6. 无计划：模块后续能力（加载器/TLA）
 
@@ -499,7 +505,11 @@ data class EngineLimits(
 # 真实库与 Node 差分
 .\gradlew :vibe-js-conformance:librarySmoke :vibe-js-conformance:differentialConformance -Pstrict --continue --console=plain
 
-# 基准（性能复测时使用）
+# Android 真机复测，构建与设备参数见 docs/PERFORMANCE.md
+python tools/android_benchmark/build_dex.py --help
+python tools/android_benchmark/run.py --help
+
+# 桌面 JVM 补充观测
 .\gradlew :vibe-js-core:benchmarkEnvironment :vibe-js-core:jvmBenchmarkBenchmark
 .\gradlew :vibe-js-core:jvmBenchmarkBenchmark -PbenchmarkFilter=ObjectEnvironmentBenchmark
 ```
@@ -535,8 +545,8 @@ data class EngineLimits(
 4. **维护主线依赖语料稳定**：`S6.2`/`S2.2` 受 Test262/真实库下载与版本影响，报告必须带 commit 与跳过口径。
 5. **R1 不是进程级隔离**：源码/AST/对象/微任务预算覆盖了解释器内主要路径，但不限制宿主阻塞调用、单次内建内部工作与全部内存；Kotlin Regex 快路径也不消耗 `maxRegexSteps`。
 6. **L4.5 宿主子集边界**：TextEncoder/TextDecoder 只支持 UTF-8；structuredClone 不支持函数、Symbol、Proxy、Promise、Generator、WeakMap/WeakSet 与 transfer；URL 不实现 IDNA 与完整 WHATWG 状态机。这些能力只放在 `:vibe-js-host`，核心仍无平台 API。
-7. **B2 无计划但 S5.2 仍要做**：保留性能观测，避免以后重新评估时没有可比数据；S5 已记录 propertyGet +12.7%、propertySet +9.6%、数组循环 −19%、engineCreate +37%。
-8. **平台差异**：JS/Wasm 单线程；Native/Android/Apple 仅 CI 或历史记录，文档结论必须带“本地/CI”标注。
+7. **S5.2 持续观测**需要保留[历次性能记录](PERFORMANCE.md#历史记录)用于同条件纵向对比。B2 仍无计划。
+8. **平台差异**会影响结论。JS/Wasm 使用单线程。文档需标注本地、CI 或历史记录，具体区分 Android 真机、模拟器和桌面 JVM。真机计算基准仅覆盖实际测量的执行路径。
 9. **BigInt 内存上限**：`MAX_RESULT_BITS = 2^24`；大数运算可能触发 RangeError，这是规范允许的实现定义限制。
 10. **WeakMap/WeakSet 仍是强引用**：不能当作长期缓存自动清理机制；M2 无计划。
 11. **范围外能力不要混入缺口**：Intl、DOM/Web API、SAB/Atomics等应标注“无计划/范围外”，不能作为回归处理。
@@ -559,16 +569,17 @@ data class EngineLimits(
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | `vibe-js-core/src/jvmBenchmark/kotlin/` 下基准源码、`vibe-js-core/build/reports/benchmarks/` | S5.2 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | S5.2 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
-| 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、本文件 | 口径维护 |
+| 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
 > 不建议现在创建 `runtime/module/`、`ModuleLoader` 等平台接口；这些属于无计划的模块方向，只有明确重启时才设计。
 
 ## 12. 变更记录
 
 | 日期 | 变更 |
-|---|
+|---|---|
+| 2026-12-18 | **S5.2 真机复测** 在小米 9 SE 上完成同版本噪声测量与三版交叉对比，见[解释器分配与协程续体优化](performance/2026-12-18.md)。 |
 | 2026-11-19 | **二次复核修复批次**：修复 F1–F4、Q1–Q2、E1–E7；新增 `FollowupRegressionTest` 与 host 克隆回归；核心 JVM **1254**、JS/Wasm **1238**，host **44**；ES5/ES2015/ES2016+、module/source-phase、parser、差分与真实库全绿 |
 | 2026-11-13 | **source-phase-imports 完整批次**：静态 `import source`、动态 `import.source()`、`AbstractModuleSource`、source binding/re-export、脚本目标动态导入；source-phase **253/253**（475 次执行），module-code **596/596**，language module **817/817** |
 | 2026-11-13 | **import-defer 完整批次**：静态 `import defer` + 动态 `import.defer`、deferred namespace 触发矩阵、同步 `EvaluateSync`、TLA 传递依赖、错误/循环；module language **812/812**，跳过 109→5 |
