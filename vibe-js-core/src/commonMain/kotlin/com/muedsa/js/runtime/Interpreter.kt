@@ -2376,7 +2376,8 @@ class Interpreter(
         var callRange: SourceRange? = null
     }
 
-    private val tailCallSignal = TailCallSignal()
+    // 微任务回调也会创建独立解释器。仅首次严格尾调用需要采集异常栈，之后复用该实例。
+    private var tailCallSignal: TailCallSignal? = null
 
     private fun throwTailCall(
         callee: JSFunction,
@@ -2384,11 +2385,12 @@ class Interpreter(
         args: List<JSValue>,
         callRange: SourceRange?,
     ): Nothing {
-        tailCallSignal.callee = callee
-        tailCallSignal.thisValue = thisValue
-        tailCallSignal.args = args
-        tailCallSignal.callRange = callRange
-        throw tailCallSignal
+        val signal = tailCallSignal ?: TailCallSignal().also { tailCallSignal = it }
+        signal.callee = callee
+        signal.thisValue = thisValue
+        signal.args = args
+        signal.callRange = callRange
+        throw signal
     }
 
     /** 当前返回表达式是否处于可优化的尾位置。 */
