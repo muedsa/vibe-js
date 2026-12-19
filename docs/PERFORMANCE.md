@@ -23,15 +23,18 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 异步
 
-**2026-12-18 · `6fccafd` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-19 · `f934df6` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-数据取自[延迟创建尾调用信号的真机对照](performance/2026-12-18-promise-tail-call.md)中的候选版本。沿用[异步初始基线](performance/2026-12-18-extended.md)的 40 批预热，每场景在 6 个进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+数据取自[Promise.resolve 真机对照](performance/2026-12-19-promise-resolve.md)第一轮的候选版本。沿用[上一轮异步基线](performance/2026-12-18-promise-tail-call.md)的 40 批预热，每场景在 6 个进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
 
 | 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
 |---|---:|---:|---:|---:|---:|
-| 100 级 Promise 链 | 2.8048 | 3.5940 | 729 | 0.02552 | 0.5370 |
-| 100 次 await | 2.4957 | 3.4661 | 500 | 0.01771 | 0.2208 |
-| 1,000 个独立微任务 | 37.3105 | 48.4637 | 9,752 | 0.35417 | 15.1542 |
+| 100 次 `Promise.resolve(i)` | 0.4929 | 0.8950 | 132.5 | 0.00521 | 0.0664 |
+| 100 次 `Promise.resolve(已有 Promise)` | 0.3917 | 0.6855 | 123 | 0.00443 | 0.0544 |
+| 100 次直接 `await i` | 1.2524 | 1.9100 | 197 | 0.00625 | 0.1151 |
+| 100 级 Promise 链 | 2.8007 | 4.4592 | 722 | 0.02552 | 0.5938 |
+| 100 次 `await Promise.resolve(i)` | 1.7474 | 2.4246 | 275 | 0.01146 | 0.1281 |
+| 1,000 个独立微任务 | 31.5026 | 45.1109 | 7,456 | 0.27917 | 12.1000 |
 
 ### 对象、引擎生命周期与解析
 
@@ -44,7 +47,8 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | 基准组 | 按顺序执行的场景 | 每批调用数 | 计时边界 |
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，只有这组受 `--iterations` 影响 |
-| [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 await、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
+| [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 `await Promise.resolve(i)`、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
+| [`resolve`](../vibe-js-core/src/jvmBenchmark/kotlin/PromiseResolveBenchmark.kt) | 包装原始值、原样返回已有 Promise、直接 `await i`，每项各 100 次 | 32、32、16 | 复用 AST，已有 Promise 在计时前创建，循环内逐次核对对象身份 |
 | [`objects`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 对象字面量、属性读取、属性写入、闭包变量查找 | 512、8、8、4 | 复用 AST，后 3 项每次调用执行 1,000 次循环 |
 | [`lifecycle`](../vibe-js-core/src/jvmBenchmark/kotlin/EngineLifecycleBenchmark.kt) | 创建引擎、创建并关闭、创建后执行 `1 + 2 * 3` 并关闭 | 各 8 | 每次新建引擎，第一项在批次计时和计数结束后关闭，后两项计入关闭成本 |
 | [`parsing`](../vibe-js-core/src/jvmBenchmark/kotlin/ParsingBenchmark.kt) | 仅解析、源码执行、复用 AST、命中解析缓存 | 512、32、32、32 | 同一段求和脚本。源码执行每次解析，缓存容量为 4，首次填充在预热期 |
@@ -68,7 +72,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 python -B tools/android_benchmark/build_dex.py e6b6046 317e262 509a139 --iterations 20000
 ```
 
-[构建脚本](../tools/android_benchmark/build_dex.py)从每个 Git 提交提取 `vibe-js-core/src/commonMain/kotlin`。未提交的引擎改动不会进入测试。各版本共用当前工作区的版本目录、探针与一份编译后的五组基准。脚本只在构建副本中调整计算循环次数。换工作区或复现旧记录时，核对 `manifest.json` 中的提交、各组源码摘要（`harnesses`）、[调用适配器](../tools/android_benchmark/ArtSuite.kt)摘要（`adapter`）、探针摘要与依赖版本。旧构建目录仍可运行 `compute` 和复算原报告，新增组需要重新构建。
+[构建脚本](../tools/android_benchmark/build_dex.py)从每个 Git 提交提取 `vibe-js-core/src/commonMain/kotlin`。未提交的引擎改动不会进入测试。各版本共用当前工作区的版本目录、探针与同一份编译后的基准。脚本只在构建副本中调整计算循环次数。换工作区或复现旧记录时，核对 `manifest.json` 中的提交、各组源码摘要（`harnesses`）、[调用适配器](../tools/android_benchmark/ArtSuite.kt)摘要（`adapter`）、探针摘要与依赖版本。旧构建目录仍可运行原有基准组和复算原报告，新增组需要重新构建。
 
 日常复测时，若 `HEAD` 就是待测改动且仅需和父提交比较，可改用 `python -B tools/android_benchmark/build_dex.py HEAD~1 HEAD`。只传 `HEAD` 可单独测量当前版本的波动。
 
@@ -90,7 +94,7 @@ $target = Read-Host '输入 SSH 目标 user@host'
 python -B tools/android_benchmark/run.py $dex $target --cpu 7 --warmup 8 --samples 9 --cycles 1
 ```
 
-复测新增四组时，先用 `python -B tools/android_benchmark/build_dex.py 421f1f4` 构建单版本 A/A 测试包。下例按基准组分别运行，每组独立生成一份可校验的完整报告。只检查异步执行时直接传入 `--suites async`。
+复测[最初扩展的四组基准](performance/2026-12-18-extended.md)时，先用 `python -B tools/android_benchmark/build_dex.py 421f1f4` 构建单版本 A/A 测试包。下例按基准组分别运行，每组独立生成一份可校验的完整报告。分析 `Promise.resolve` 时，另用包含 `resolve` 组的测试包，按[小米 9 SE 上的对照方法](performance/2026-12-19-promise-resolve.md#复现与复核)分别运行 `--suites resolve` 和 `--suites async`。
 
 ```powershell
 $dex = Read-Host '输入新构建目录'
@@ -143,12 +147,13 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-19](performance/2026-12-19-promise-resolve.md) | 小米 9 SE，ARM64 ART | `Promise.resolve` 原始值包装、已有 Promise 原样返回和异步负载的版本对照 |
 | [2026-12-18](performance/2026-12-18-promise-tail-call.md) | 小米 9 SE，ARM64 ART | 延迟创建尾调用信号，比较 Promise 链、async/await 和独立微任务 |
 | [2026-12-18](performance/2026-12-18-extended.md) | 小米 9 SE，ARM64 ART | 新增异步、对象、引擎生命周期与解析共 14 项的 A/A 基线 |
 | [2026-12-18](performance/2026-12-18.md) | 小米 9 SE，ARM64 ART | 首次真机基线。表达式、TypedArray 与协程续体优化的三版对比 |
 | [2026-11 至 2026-12](performance/JVM_HISTORY.md) | 桌面 JVM / JMH | 早期解释器吞吐、数组、对象、环境与调用帧复测 |
 
-桌面 JVM 的[九组基准](../vibe-js-core/src/jvmBenchmark/kotlin/)可用于定位问题。[手动 CI 工作流](../.github/workflows/benchmark.yml)适合观察大幅变化，Android 模拟器可辅助核对 ART 路径。不同平台分别记录，移动端收益以真机对照为准。
+桌面 JVM 的[基准](../vibe-js-core/src/jvmBenchmark/kotlin/)可用于定位问题。[手动 CI 工作流](../.github/workflows/benchmark.yml)适合观察大幅变化，Android 模拟器可辅助核对 ART 路径。不同平台分别记录，移动端收益以真机对照为准。
 
 ## 归档方法
 
