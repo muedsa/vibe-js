@@ -278,7 +278,7 @@ object PromiseSupport {
         }
     }
 
-    /** 把反应结果交给 capability（外部 then）或内部子 Promise。 */
+    /** 自定义构造器使用其提供的 capability，原生 then 可以直接落定子 Promise。 */
     private suspend fun settleReaction(
         interpreter: Interpreter,
         reaction: JSPromise.Reaction,
@@ -300,10 +300,14 @@ object PromiseSupport {
             return
         }
         val child = reaction.child ?: return
-        if (fulfilled) {
-            resolve(interpreter, child, value)
-        } else {
-            reject(interpreter, child, value, error?.stack)
+        // 原生子 Promise 的解析函数不会暴露给脚本。保留匿名调用帧，确保 then getter
+        // 的调用深度和拒绝诊断与普通 resolve/reject 一致。thenable 仍由独立任务守卫首次落定。
+        interpreter.withPromiseResolutionFrame {
+            if (fulfilled) {
+                resolve(interpreter, child, value)
+            } else {
+                reject(interpreter, child, value, error?.stack)
+            }
         }
     }
 

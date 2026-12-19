@@ -146,6 +146,129 @@ class PhaseCPromiseTest {
     }
 
     @Test
+    fun `Promise then 逐次读取构造器和 species 并为挂起的父 Promise 分别创建子对象`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var log = [];
+            var finish;
+            var p = new Promise(resolve => {
+              finish = resolve;
+            });
+            var count = 0;
+            var ctor = {
+              get [Symbol.species]() {
+                log.push("species");
+                if (++count === 1) {
+                  throw "stop";
+                }
+                return count === 2 ? Promise : null;
+              }
+            };
+            Object.defineProperty(p, "constructor", {
+              get() {
+                log.push("ctor");
+                return ctor;
+              }
+            });
+            try {
+              p.then(() => log.push("unexpected"));
+            } catch (error) {
+              log.push(error);
+            }
+            var a = p.then(x => log.push(x));
+            var b = p.then(x => log.push(x + 1));
+            log.push(a !== b && a !== p && b !== p);
+            log.push(a.constructor === Promise && b.constructor === Promise);
+            finish(41);
+            log.push("sync");
+            """.trimIndent()
+        )
+        assertEquals(
+            "ctor,species,stop,ctor,species,ctor,species,true,true,sync,41,42",
+            runtime.evalString("log.join(',')")
+        )
+    }
+
+    @Test
+    fun `Promise then 保留子类构造以及 Proxy species 自定义的结果对象与落定函数`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var log = [];
+            class Sub extends Promise {
+              constructor(executor) {
+                super(executor);
+                log.push("sub");
+              }
+            }
+            var p = Sub.resolve(7);
+            log.push(p.then() instanceof Sub);
+            var result = {};
+            var C = new Proxy(Promise, {
+              construct(target, args) {
+                log.push("construct");
+                args[0](x => log.push("ok" + x), x => log.push("err" + x));
+                return result;
+              }
+            });
+            p.constructor = { [Symbol.species]: C };
+            log.push(p.then(x => x + 1) === result);
+            log.push(p.then(x => {
+              throw x;
+            }) === result);
+            log.push("sync");
+            """.trimIndent()
+        )
+        assertEquals("sub,sub,true,construct,true,construct,true,sync,ok8,err7", runtime.evalString("log.join(',')"))
+    }
+
+    @Test
+    fun `Promise then 回调返回 thenable 时只读一次 then 并在后续微任务中采纳首次结果`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var log = [];
+            var p = Promise.resolve(1);
+            p.then(() => ({
+              get then() {
+                log.push("get");
+                return function (resolve, reject) {
+                  log.push("call");
+                  resolve(42);
+                  reject(0);
+                  throw "late";
+                };
+              }
+            })).then(x => log.push(x), e => log.push(e));
+            p.then(() => log.push("sibling"));
+            log.push("sync");
+            """.trimIndent()
+        )
+        assertEquals("sync,get,sibling,call,42", runtime.evalString("log.join(',')"))
+    }
+
+    @Test
+    fun `Promise then 拒绝自引用并透明转发 then getter 抛出的原始值`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var log = [];
+            var p = Promise.resolve();
+            var cycle = p.then(() => cycle);
+            cycle.catch(e => log.push(e instanceof TypeError));
+            var reason = Symbol();
+            p.then(() => ({
+              get then() {
+                throw reason;
+              }
+            })).then().catch(e => log.push(e === reason));
+            """.trimIndent()
+        )
+        assertEquals("true,true", runtime.evalString("log.join(',')"))
+    }
+
+    @Test
     fun `Promise 构造器与链式调用`() = runTest {
         val runtime = TestRuntime()
         runtime.eval(

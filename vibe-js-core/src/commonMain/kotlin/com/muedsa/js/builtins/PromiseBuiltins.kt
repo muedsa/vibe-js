@@ -77,16 +77,17 @@ object PromiseBuiltins {
             key = PropertyKey.Str("then"),
             value = BuiltinHelpers.method(intrinsics, "then", 2) { interpreter, thisValue, args ->
                 val promise = requirePromise(interpreter, thisValue, "Promise.prototype.then")
-                // 规范：按 SpeciesConstructor 创建 capability，回调结果交给其 resolve/reject
+                // 先完整执行 SpeciesConstructor，保留 constructor 和 @@species 的读取顺序与异常。
                 val species = interpreter.speciesConstructor(promise, intrinsics.promiseConstructor)
+                val onFulfilled = args.getOrNull(0) ?: JSUndefined
+                val onRejected = args.getOrNull(1) ?: JSUndefined
+                if (species === interpreter.intrinsics.promiseConstructor && interpreter.hasCallDepthFor(2)) {
+                    // 原生构造器与内部 executor 都不会调用用户代码，省去临时函数但保留两次检查。
+                    repeat(2) { interpreter.checkExecution() }
+                    return@method PromiseSupport.then(interpreter, promise, onFulfilled, onRejected)
+                }
                 val capability = PromiseSupport.newPromiseCapability(interpreter, species)
-                PromiseSupport.performThen(
-                    interpreter,
-                    promise,
-                    args.getOrNull(0) ?: JSUndefined,
-                    args.getOrNull(1) ?: JSUndefined,
-                    capability,
-                )
+                PromiseSupport.performThen(interpreter, promise, onFulfilled, onRejected, capability)
                 capability.promise
             },
         )

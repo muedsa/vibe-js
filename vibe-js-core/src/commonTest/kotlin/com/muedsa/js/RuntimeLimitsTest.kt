@@ -2,6 +2,7 @@ package com.muedsa.js
 
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.EngineLimits
+import com.muedsa.js.runtime.PromiseSupport
 import com.muedsa.js.runtime.exception.ExecutionLimitException
 import com.muedsa.js.runtime.exception.JSException
 import com.muedsa.js.runtime.value.JSError
@@ -152,6 +153,59 @@ class RuntimeLimitsTest {
         } finally {
             exact.close()
             short.close()
+            shallow.close()
+        }
+    }
+
+    @Test
+    fun `Promise then 保留原生构造器执行器及微任务落定的步数和深度限制`() = runTest {
+        // p.then() 的语句、调用表达式、接收者、then、species getter、构造、executor、
+        // 微任务出队与子 Promise 的 resolve 各一步。预先创建 p，避免混入静态 resolve 的检查点。
+        val exact = Engine(limits = EngineLimits(maxSteps = 9, maxCallDepth = 3))
+        val short = Engine(limits = EngineLimits(maxSteps = 8))
+        val shallow = Engine(limits = EngineLimits(maxCallDepth = 2))
+        try {
+            for (engine in listOf(exact, short, shallow)) {
+                engine.registry.defineGlobal("p", PromiseSupport.promiseResolve(engine.interpreter, JSNumber(42.0)))
+            }
+            val child = assertIs<JSPromise>(exact.run("p.then()"))
+            assertEquals(JSPromise.State.FULFILLED, child.state)
+            assertEquals(42.0, assertIs<JSNumber>(child.result).value)
+            assertFailsWith<ExecutionLimitException> { short.run("p.then()") }
+            assertRangeError(assertFailsWith<JSException> { shallow.run("p.then()") })
+        } finally {
+            exact.close()
+            short.close()
+            shallow.close()
+        }
+    }
+
+    @Test
+    fun `Promise then 回调返回对象时读取 then 的 getter 仍计入解析函数的调用帧`() = runTest {
+        @Language("JavaScript")
+        val source = """
+            function inner() {
+              return 42;
+            }
+            function outer() {
+              return inner();
+            }
+            Promise.resolve(1).then(() => ({
+              get then() {
+                return outer();
+              }
+            }));
+        """.trimIndent()
+        // resolve、getter、outer 和 inner 同时在栈上。getter 失败时只拒绝子 Promise。
+        val exact = Engine(limits = EngineLimits(maxCallDepth = 4))
+        val shallow = Engine(limits = EngineLimits(maxCallDepth = 3))
+        try {
+            assertEquals(JSPromise.State.FULFILLED, assertIs<JSPromise>(exact.run(source)).state)
+            val child = assertIs<JSPromise>(shallow.run(source))
+            assertEquals(JSPromise.State.REJECTED, child.state)
+            assertRangeError(assertFailsWith<JSException> { child.awaitResult() })
+        } finally {
+            exact.close()
             shallow.close()
         }
     }

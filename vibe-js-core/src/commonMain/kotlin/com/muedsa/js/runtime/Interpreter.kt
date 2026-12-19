@@ -2190,17 +2190,8 @@ class Interpreter(
         }
         return when (callee) {
             is JSFunction -> callUserFunction(callee, thisValue, args, callRange)
-            is JSNativeFunction -> {
-                checkExecution()
-                pushStackFrame(callee.name, callRange)
-                try {
-                    callee.function(this, thisValue, args).also { drainExecutionStack() }
-                } catch (error: Throwable) {
-                    captureFailure(error)
-                    throw error
-                } finally {
-                    popStackFrame()
-                }
+            is JSNativeFunction -> withNativeCallFrame({ pushStackFrame(callee.name, callRange) }) {
+                callee.function(this, thisValue, args)
             }
 
             is JSProxy -> {
@@ -2212,6 +2203,26 @@ class Interpreter(
                 checkExecution()
                 throw typeError("${describeValue(callee)} is not a function")
             }
+        }
+    }
+
+    /** Promise 反应已在微任务的执行队列中，内联解析函数时仍保留匿名原生调用帧。 */
+    internal suspend inline fun withPromiseResolutionFrame(block: () -> Unit) =
+        withNativeCallFrame({ pushStackFrame("") }, block)
+
+    // 内联压栈操作，避免通用 callFunction 的续体在挂起时额外保存函数名和源码范围。
+    private suspend inline fun <T> withNativeCallFrame(pushFrame: () -> Unit, block: () -> T): T {
+        checkExecution()
+        pushFrame()
+        try {
+            val result = block()
+            drainExecutionStack()
+            return result
+        } catch (error: Throwable) {
+            captureFailure(error)
+            throw error
+        } finally {
+            popStackFrame()
         }
     }
 
