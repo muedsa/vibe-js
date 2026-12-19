@@ -23,18 +23,18 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 异步
 
-**2026-12-19 · `f934df6` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-19 · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-数据取自[Promise.resolve 真机对照](performance/2026-12-19-promise-resolve.md)第一轮的候选版本。沿用[上一轮异步基线](performance/2026-12-18-promise-tail-call.md)的 40 批预热，每场景在 6 个进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+本次只复测了 [`async` 组](performance/2026-12-19-promise-then.md)，[`resolve` 组](performance/2026-12-19-promise-resolve.md)保留上次基线。两组均取各自对照中候选版本预热 40 批的数据，每场景在 6 个进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
 
-| 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
-|---|---:|---:|---:|---:|---:|
-| 100 次 `Promise.resolve(i)` | 0.4929 | 0.8950 | 132.5 | 0.00521 | 0.0664 |
-| 100 次 `Promise.resolve(已有 Promise)` | 0.3917 | 0.6855 | 123 | 0.00443 | 0.0544 |
-| 100 次直接 `await i` | 1.2524 | 1.9100 | 197 | 0.00625 | 0.1151 |
-| 100 级 Promise 链 | 2.8007 | 4.4592 | 722 | 0.02552 | 0.5938 |
-| 100 次 `await Promise.resolve(i)` | 1.7474 | 2.4246 | 275 | 0.01146 | 0.1281 |
-| 1,000 个独立微任务 | 31.5026 | 45.1109 | 7,456 | 0.27917 | 12.1000 |
+| 引擎提交 | 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
+|---|---|---:|---:|---:|---:|---:|
+| `f934df6` | 100 次 `Promise.resolve(i)` | 0.4929 | 0.8950 | 132.5 | 0.00521 | 0.0664 |
+| `f934df6` | 100 次 `Promise.resolve(已有 Promise)` | 0.3917 | 0.6855 | 123 | 0.00443 | 0.0544 |
+| `f934df6` | 100 次直接 `await i` | 1.2524 | 1.9100 | 197 | 0.00625 | 0.1151 |
+| `8bb8516` | 100 级 Promise 链 | 1.5837 | 2.9527 | 510 | 0.01927 | 0.3911 |
+| `8bb8516` | 100 次 `await Promise.resolve(i)` | 1.6905 | 2.4478 | 275 | 0.01094 | 0.1260 |
+| `8bb8516` | 1,000 个独立微任务 | 19.0202 | 35.7932 | 5,336 | 0.20000 | 7.5583 |
 
 ### 对象、引擎生命周期与解析
 
@@ -147,6 +147,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-19](performance/2026-12-19-promise-then.md) | 小米 9 SE，ARM64 ART | `Promise.prototype.then` 减少临时分配，复核 Promise 链、独立微任务与 async/await |
 | [2026-12-19](performance/2026-12-19-promise-resolve.md) | 小米 9 SE，ARM64 ART | `Promise.resolve` 原始值包装、已有 Promise 原样返回和异步负载的版本对照 |
 | [2026-12-18](performance/2026-12-18-promise-tail-call.md) | 小米 9 SE，ARM64 ART | 延迟创建尾调用信号，比较 Promise 链、async/await 和独立微任务 |
 | [2026-12-18](performance/2026-12-18-extended.md) | 小米 9 SE，ARM64 ART | 新增异步、对象、引擎生命周期与解析共 14 项的 A/A 基线 |
