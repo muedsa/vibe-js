@@ -8,6 +8,7 @@ import com.muedsa.js.runtime.value.JSError
 import com.muedsa.js.runtime.value.JSNativeFunction
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSObject
+import com.muedsa.js.runtime.value.JSPromise
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
 import kotlinx.coroutines.CancellationException
@@ -134,6 +135,24 @@ class RuntimeLimitsTest {
         } finally {
             exact.close()
             short.close()
+        }
+    }
+
+    @Test
+    fun `Promise resolve 原始值路径保留构造器执行器和解析函数的步数及深度限制`() = runTest {
+        val exact = Engine(limits = EngineLimits(maxSteps = 8, maxCallDepth = 3))
+        val short = Engine(limits = EngineLimits(maxSteps = 7))
+        val shallow = Engine(limits = EngineLimits(maxCallDepth = 2))
+        try {
+            val promise = assertIs<JSPromise>(exact.run("Promise.resolve(42)"))
+            assertEquals(JSPromise.State.FULFILLED, promise.state)
+            assertEquals(42.0, assertIs<JSNumber>(promise.result).value)
+            assertFailsWith<ExecutionLimitException> { short.run("Promise.resolve(42)") }
+            assertRangeError(assertFailsWith<JSException> { shallow.run("Promise.resolve(42)") })
+        } finally {
+            exact.close()
+            short.close()
+            shallow.close()
         }
     }
 

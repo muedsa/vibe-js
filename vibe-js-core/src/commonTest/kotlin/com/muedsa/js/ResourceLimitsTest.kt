@@ -503,6 +503,21 @@ class ResourceLimitsTest {
     }
 
     @Test
+    fun `原生 Promise resolve 只为新建的 Promise 消耗对象预算`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxObjectCount = 1))
+        try {
+            engine.run("Promise.resolve(Promise.resolve(1))")
+            val error = assertFailsWith<ResourceLimitException> {
+                engine.run("Promise.resolve(1), Promise.resolve(2)")
+            }
+            assertEquals(ResourceLimitKind.OBJECT_COUNT, error.kind)
+            assertEquals(2L, error.actualValue)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `对象分配超限不能被 JS catch 吞掉`() = runTest {
         val engine = Engine(limits = EngineLimits(maxObjectCount = 50))
         try {

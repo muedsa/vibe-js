@@ -192,18 +192,20 @@ object PromiseBuiltins {
         promiseConstructor.defineDataProperty(
             key = PropertyKey.Str("resolve"),
             value = BuiltinHelpers.method(intrinsics, "resolve", 1) { interpreter, thisValue, args ->
-                if (!interpreter.isConstructor(thisValue)) {
-                    interpreter.typeError("Promise.resolve requires a constructor as this")
+                if (thisValue !is JSObject) {
+                    interpreter.typeError("Promise.resolve requires an object as this")
                 }
-                val capability = PromiseSupport.newPromiseCapability(interpreter, thisValue)
                 val value = args.getOrElse(0) { JSUndefined }
-                // 规范：同构造器的 Promise 原样返回
-                if (value is JSPromise) {
-                    val valueConstructor = interpreter.getV(value, PropertyKey.CONSTRUCTOR)
-                    if (valueConstructor === thisValue) return@method value
+                // 仅本引擎的原生构造器和原始值不会触发用户代码。构造器与 executor 嵌套两层，
+                // 再调用 resolve，省去三个临时函数时仍保留这三次调用的执行检查点。
+                if (thisValue === interpreter.intrinsics.promiseConstructor && value !is JSObject &&
+                    interpreter.hasCallDepthFor(2)
+                ) {
+                    repeat(3) { interpreter.checkExecution() }
+                    return@method PromiseSupport.promiseResolve(interpreter, value)
                 }
-                interpreter.callFunction(capability.resolve, JSUndefined, listOf(value))
-                capability.promise
+                // PromiseResolve 先读取已有 Promise 的 constructor，只有需要包装时才要求可构造。
+                promiseResolve(interpreter, thisValue, value)
             },
         )
         promiseConstructor.defineDataProperty(

@@ -9591,6 +9591,12 @@ class Interpreter(
         typeOf(value)
     }
 
+    /** 内联原生调用前也要检查逻辑深度。空间不足时走完整调用路径，保留出错位置。 */
+    internal fun hasCallDepthFor(frames: Int): Boolean {
+        val limit = context.limits.maxCallDepth ?: return true
+        return limit - inheritedCallDepth - callDepth >= frames
+    }
+
     /**
      * 在修改调用帧之前检查深度；超限是可被 JS 捕获的 RangeError。
      *
@@ -9604,8 +9610,7 @@ class Interpreter(
         sourceInfo: SourceInfo = currentSourceInfo,
     ) {
         if (countsTowardsDepth) {
-            val maxDepth = context.limits.maxCallDepth
-            if (maxDepth != null && callDepth >= maxDepth - inheritedCallDepth) {
+            if (!hasCallDepthFor(1)) {
                 rangeError("Maximum call stack size exceeded")
             }
             // 每 8 层把 Kotlin 调用栈退回内部恢复循环；逻辑帧仍保留，JS 看不到

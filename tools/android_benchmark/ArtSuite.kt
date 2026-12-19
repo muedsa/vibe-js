@@ -3,6 +3,7 @@ import benchmark.ComputeBenchmark
 import benchmark.EngineLifecycleBenchmark
 import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
+import benchmark.PromiseResolveBenchmark
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSPromise
@@ -14,6 +15,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
         "compute" -> ComputeBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
+        "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
@@ -24,6 +26,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         when (bench) {
             is ComputeBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
+            is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
             is ParsingBenchmark -> bench.tearDown()
         }
@@ -56,6 +59,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "promiseChain" -> record { bench.promiseChain().fulfilledNumber() }
                 "asyncAwait" -> record { bench.asyncAwait().fulfilledNumber() }
                 "microtaskStorm" -> record { bench.microtaskStorm().fulfilledNumber() }
+                else -> error(name)
+            }
+            is PromiseResolveBenchmark -> when (name) {
+                "resolvePrimitive" -> record { bench.resolvePrimitive().fulfilledNumber() }
+                "resolveExisting" -> record { bench.resolveExisting().fulfilledNumber() }
+                "awaitPrimitive" -> record { bench.awaitPrimitive().fulfilledNumber() }
                 else -> error(name)
             }
             is ObjectEnvironmentBenchmark -> when (name) {

@@ -5,6 +5,7 @@ from typing import NamedTuple
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
     "async": "AsyncBenchmark.kt",
+    "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
     "lifecycle": "EngineLifecycleBenchmark.kt",
     "parsing": "ParsingBenchmark.kt",
@@ -30,6 +31,9 @@ def cases(n):
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),
+        "resolvePrimitive": Case("resolve", "Promise.resolve 原始值", 32, 99),
+        "resolveExisting": Case("resolve", "Promise.resolve 已有 Promise", 32, 42),
+        "awaitPrimitive": Case("resolve", "直接 await 原始值", 16, 4950),
         "objectCreate": Case("objects", "对象字面量", 512, 6),
         "propertyGet": Case("objects", "属性读取", 8, 1000),
         "propertySet": Case("objects", "属性写入", 8, 999),

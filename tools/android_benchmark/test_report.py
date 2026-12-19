@@ -34,6 +34,16 @@ class ScheduleTest(unittest.TestCase):
                         for suite in suites for slot in order]
             self.assertEqual(plan, expected)
 
+    def test_resolve_is_separate_from_existing_async_plan(self):
+        spec = manifest(2)
+        plan = list(schedule(spec, 1, ["async", "resolve"]))
+        self.assertEqual(plan[0], "aa 1 0 1 async promiseChain:16:100 asyncAwait:16:4950 microtaskStorm:2:1000")
+        self.assertEqual(plan[2], "aa 1 0 1 resolve resolvePrimitive:32:99 resolveExisting:32:42 awaitPrimitive:16:4950")
+        del spec["harnesses"]["resolve"]
+        self.assertEqual(list(schedule(spec, 1, ["async"])), [s for s in plan if " async " in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["resolve"]))
+
     def test_reject_invalid_selection(self):
         for suites in ([], ["async", "async"], ["unknown"]):
             with self.assertRaises(ValueError):
