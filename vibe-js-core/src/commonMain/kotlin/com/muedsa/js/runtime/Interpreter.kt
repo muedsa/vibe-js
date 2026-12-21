@@ -220,6 +220,9 @@ class Interpreter(
     /** 仍待执行的 catch/finally 数量：大于 0 时返回不参与尾调用优化。 */
     private var tailCallBlockers = 0
 
+    /** 当前普通 for 自初始化以来是否创建过可能捕获循环绑定的函数。 */
+    private var loopMayHaveCaptures = false
+
     /** 当前执行上下文；运行脚本前为 null。 */
     internal var frame: ExecutionContext? = null
 
@@ -3245,6 +3248,8 @@ class Interpreter(
         sourceText: String? = null,
         sourceInfo: SourceInfo = currentSourceInfo,
     ): JSFunction {
+        // 函数表达式、方法、类及宿主直接 eval 均经此处。即使闭包来自更深的块，也可能引用外层循环。
+        loopMayHaveCaptures = true
         // async 函数与普通方法不是构造器，没有 own "prototype" 属性；
         // 生成器（含 async generator）方法与函数按规范仍然创建 .prototype
         // （其 [[Prototype]] 是 %GeneratorPrototype% / %AsyncGeneratorPrototype%），
@@ -4239,13 +4244,15 @@ class Interpreter(
         }
         val loopBaseEnvironment: Environment = headEnvironment ?: previousEnvironment
         currentFrame.lexicalEnv = loopBaseEnvironment
+        val outerMayHaveCaptures = loopMayHaveCaptures
+        loopMayHaveCaptures = false
         try {
             if (init != null) {
                 val initCompletion = executeStatement(init)
                 if (initCompletion !is Completion.Normal) return initCompletion
             }
 
-            // 每轮创建新的词法环境并复制上一轮的值；初始环境保留给初始化表达式的闭包
+            // 第一次可能捕获后，更新表达式及后续各轮都使用独立环境，保留已捕获的旧值。
             suspend fun createIterationEnvironment(source: DeclarativeEnvironment): DeclarativeEnvironment {
                 val environment = DeclarativeEnvironment(parent = previousEnvironment)
                 for (name in loopVariableNames) {
@@ -4259,10 +4266,11 @@ class Interpreter(
                 return environment
             }
 
-            var iterationEnvironment: DeclarativeEnvironment? = if (loopVariableNames.isEmpty()) {
-                null
-            } else {
-                headEnvironment?.let { createIterationEnvironment(it) }
+            fun needsCopy(): Boolean = !loopMutable || loopMayHaveCaptures
+
+            var iterationEnvironment = if (loopVariableNames.isEmpty()) null else headEnvironment
+            if (iterationEnvironment != null && needsCopy()) {
+                iterationEnvironment = createIterationEnvironment(iterationEnvironment)
             }
             var loopEnvironment: Environment = iterationEnvironment ?: loopBaseEnvironment
             currentFrame.lexicalEnv = loopEnvironment
@@ -4296,7 +4304,7 @@ class Interpreter(
                 }
 
                 val currentIteration = iterationEnvironment
-                if (currentIteration != null) {
+                if (currentIteration != null && needsCopy()) {
                     val next = createIterationEnvironment(currentIteration)
                     iterationEnvironment = next
                     loopEnvironment = next
@@ -4306,6 +4314,8 @@ class Interpreter(
             }
             return Completion.Normal(lastValue)
         } finally {
+            // 内层循环中的闭包可以捕获外层绑定，提前退出或抛错也必须把标记传回外层。
+            loopMayHaveCaptures = outerMayHaveCaptures || loopMayHaveCaptures
             currentFrame.lexicalEnv = previousEnvironment
         }
     }
