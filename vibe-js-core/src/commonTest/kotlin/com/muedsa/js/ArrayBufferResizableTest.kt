@@ -14,6 +14,98 @@ import kotlin.test.assertTrue
 class ArrayBufferResizableTest {
 
     @Test
+    fun `扩缩容保留前缀并给跟踪视图和恢复的固定视图提供零字节`() = runTest {
+        val runtime = TestRuntime()
+        val result = runtime.evalString(
+            """
+            const buffer = new ArrayBuffer(8, { maxByteLength: 131072 });
+            const bytes = new Uint8Array(buffer);
+            const fixed = new Uint8Array(buffer, 4, 4);
+            const view = new DataView(buffer);
+            bytes[0] = 42;
+            bytes[6] = 99;
+            buffer.resize(5);
+            const outOfBounds = fixed.length;
+            buffer.resize(9);
+            const restored = fixed[2];
+            bytes[8] = 77;
+            buffer.resize(8);
+            buffer.resize(10);
+            const inPlace = bytes[8];
+            buffer.resize(131072);
+            view.setUint8(65536, 88);
+            buffer.resize(1);
+            buffer.resize(65537);
+            const grown = [bytes[0], bytes[6], view.getUint8(65536), view.byteLength];
+            buffer.resize(0);
+            buffer.resize(8);
+            [outOfBounds, restored, inPlace, grown, fixed.length, bytes[0]].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:0:0:42,0,0,65537:4:0", result)
+    }
+
+    @Test
+    fun `同长度转移保留可调整上限且旧视图无法再访问数据`() = runTest {
+        val runtime = TestRuntime()
+        val result = runtime.evalString(
+            """
+            const source = new ArrayBuffer(8, { maxByteLength: 32 });
+            const old = new Uint8Array(source);
+            const data = new DataView(source);
+            old[0] = 42;
+            old[7] = 90;
+            source.resize(5);
+            const moved = source.transfer();
+            old[0] = 1;
+            let errorName;
+            try {
+              data.setUint8(0, 1);
+            } catch (error) {
+              errorName = error.name;
+            }
+            moved.resize(8);
+            const live = new Uint8Array(moved);
+            const info = [moved.resizable, moved.maxByteLength, live[0], live[7]];
+            const fixed = moved.transferToFixedLength();
+            const immutable = fixed.transferToImmutable();
+            const last = new Uint8Array(immutable);
+            const state = [source.detached, old.length, errorName, info, moved.detached, live.length];
+            state.concat(fixed.resizable, fixed.detached, immutable.immutable, last[0]).join(":");
+            """.trimIndent(),
+        )
+        assertEquals("true:0:TypeError:true,32,42,0:true:0:false:true:true:42", result)
+    }
+
+    @Test
+    fun `转移长度转换后按最新长度复制且超出上限时源缓冲区保持可用`() = runTest {
+        val runtime = TestRuntime()
+        val result = runtime.evalString(
+            """
+            const source = new ArrayBuffer(8, { maxByteLength: 16 });
+            const bytes = new Uint8Array(source);
+            bytes.fill(42);
+            let errorName;
+            try {
+              source.transfer(17);
+            } catch (error) {
+              errorName = error.name;
+            }
+            const kept = bytes[7];
+            const moved = source.transfer({
+              valueOf() {
+                source.resize(3);
+                return 8;
+              }
+            });
+            const target = new Uint8Array(moved);
+            [errorName, kept, moved.maxByteLength, target[2], target[3], target[7]].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("RangeError:42:16:42:0:0", result)
+    }
+
+    @Test
     fun `resizable ArrayBuffer 构造与 resize`() = runTest {
         val runtime = TestRuntime()
         runtime.eval(
