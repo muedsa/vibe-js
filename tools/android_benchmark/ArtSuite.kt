@@ -1,3 +1,4 @@
+import benchmark.ArrayBufferBenchmark
 import benchmark.AsyncBenchmark
 import benchmark.ComputeBenchmark
 import benchmark.EngineLifecycleBenchmark
@@ -18,6 +19,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "compute" -> ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
+        "buffers" -> ArrayBufferBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
@@ -31,6 +33,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is ComputeBenchmark -> bench.tearDown()
             is TypedArraySetBenchmark -> bench.tearDown()
             is ForLetBenchmark -> bench.tearDown()
+            is ArrayBufferBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
@@ -71,6 +74,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "forLetSum" -> record { bench.forLetSum() }
                 "forLetArrayRead" -> record { bench.forLetArrayRead() }
                 "forLetCaptured" -> record { bench.forLetCaptured() }
+                else -> error(name)
+            }
+            is ArrayBufferBenchmark -> when (name) {
+                "bufferReserve" -> record { bench.bufferReserve() }
+                "bufferTransfer" -> record { bench.bufferTransfer() }
+                "bufferGrow" -> record { bench.bufferGrow() }
                 else -> error(name)
             }
             is AsyncBenchmark -> when (name) {
