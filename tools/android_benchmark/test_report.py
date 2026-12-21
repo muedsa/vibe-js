@@ -44,11 +44,12 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["resolve"]))
 
-    def test_typedarray_uses_fixed_copy_sizes_and_leaves_compute_unchanged(self):
+    def test_typedarray_batch_counts_are_independent_of_compute_iterations(self):
         spec = manifest(2)
         spec["iterations"] = 10000
         plan = list(schedule(spec, 1, ["compute", "typedarray"]))
-        self.assertEqual(plan[2], "aa 1 0 1 typedarray setSmall:256:42 setLarge:192:42 setOverlap:256:42")
+        self.assertEqual(plan[2], "aa 1 0 1 typedarray setSmall:512:42 setLarge:384:42 setOverlap:512:42")
+        self.assertEqual([s for s in plan if " typedarray " in s], list(schedule(manifest(2), 1, ["typedarray"])))
         del spec["harnesses"]["typedarray"]
         self.assertEqual(list(schedule(spec, 1, ["compute"])), [s for s in plan if " compute " in s])
         with self.assertRaisesRegex(ValueError, "缺少"):
