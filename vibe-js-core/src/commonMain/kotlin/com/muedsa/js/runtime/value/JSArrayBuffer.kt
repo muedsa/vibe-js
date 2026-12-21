@@ -53,6 +53,9 @@ class JSArrayBuffer private constructor(
     /** 当前 [[ArrayBufferByteLength]]。 */
     private var currentByteLength: Int = byteLength
 
+    /** 原地缩容时被舍弃的最远位置。此位置以外未暴露过的空间已由 ByteArray 清零。 */
+    private var discardedEnd: Int = 0
+
     /**
      * 分离状态。
      *
@@ -94,10 +97,13 @@ class JSArrayBuffer private constructor(
         if (newLength == oldLength) return
         val capacity = storageCapacity
         val nextCapacity = when {
-            // 逐次小幅增长时按倍数扩容，先限制增量避免 Int 溢出。
+            // 已增长到上限的四分之一且余量较小时，直接补齐，避免连续分配和复制。
+            newLength > capacity && maxByteLength - newLength <= 512 * 1024 &&
+                maxByteLength <= newLength * 4L -> maxByteLength
+            // 大上限仍按倍数扩容，先限制增量避免 Int 溢出。
             newLength > capacity -> maxOf(newLength, capacity + minOf(capacity, maxByteLength - capacity))
-            // 留出扩缩之间的间隔，避免长度在容量边界附近反复改变时来回复制。
-            newLength < oldLength && newLength <= capacity / 4 -> newLength
+            // 与补齐上限的阈值错开，避免在同一长度附近往返时反复分配。
+            newLength < oldLength && newLength <= capacity / 8 -> newLength
             else -> capacity
         }
         if (nextCapacity != capacity) {
@@ -109,8 +115,11 @@ class JSArrayBuffer private constructor(
                 bytes.copyInto(next, start, start, end)
             }
             bytes = next
-        } else if (newLength > oldLength) {
-            forByteBlocks(oldLength, newLength) { start, end ->
+            discardedEnd = 0
+        } else if (newLength < oldLength) {
+            discardedEnd = maxOf(discardedEnd, oldLength)
+        } else {
+            forByteBlocks(oldLength, minOf(newLength, discardedEnd)) { start, end ->
                 checkpoint()
                 bytes.fill(0, start, end)
             }
@@ -143,14 +152,16 @@ class JSArrayBuffer private constructor(
     }
 
     /** 等长转移可直接移交存储。转为固定长度时不保留原缓冲区的闲置容量。 */
-    internal fun moveStorage(prototype: JSObject, preserveResizable: Boolean): JSArrayBuffer? {
+    internal fun moveStorage(prototype: JSObject, resizable: Boolean): JSArrayBuffer? {
         check(!isDetached && !isImmutable)
-        val resizable = preserveResizable && isResizable
+        check(!resizable || isResizable)
         if (!resizable && bytes.size != byteLength) return null
         // 目标对象仍要通过正常的对象配额检查。构造失败时源和它的视图必须保持可用。
         val target = JSArrayBuffer(
             prototype, byteLength, if (resizable) maxByteLength else byteLength, resizable, bytes,
         )
+        // 接收方扩容时也必须抹掉源缓冲区缩容前写入的字节。
+        target.discardedEnd = discardedEnd
         detach()
         return target
     }

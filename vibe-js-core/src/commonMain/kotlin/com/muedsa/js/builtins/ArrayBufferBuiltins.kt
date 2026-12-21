@@ -371,14 +371,10 @@ object ArrayBufferBuiltins {
     ): JSArrayBuffer {
         val buffer = requireArrayBuffer(interpreter, thisValue, name)
         val lengthArgument = args.getOrNull(0)
-        val newLength = if (lengthArgument == null || lengthArgument is JSUndefined) {
-            buffer.byteLength
+        val requestedLength = if (lengthArgument == null || lengthArgument is JSUndefined) {
+            buffer.byteLength.toLong()
         } else {
-            val index = interpreter.toIndex(lengthArgument)
-            if (index > MAX_BYTE_LENGTH.toLong()) {
-                interpreter.rangeError("Array buffer allocation failed")
-            }
-            index.toInt()
+            interpreter.toIndex(lengthArgument)
         }
         // ToIndex 可执行用户代码，可能已调整源长度或转移了底层存储。
         if (buffer.isDetached) {
@@ -388,17 +384,18 @@ object ArrayBufferBuiltins {
             interpreter.typeError("$name called on an immutable ArrayBuffer")
         }
         val resultResizable = preserveResizable && buffer.isResizable
-        val resultMaxByteLength = if (resultResizable) buffer.maxByteLength else newLength
-        if (newLength > resultMaxByteLength) {
+        val limit = if (resultResizable) buffer.maxByteLength else MAX_BYTE_LENGTH
+        if (requestedLength > limit.toLong()) {
             interpreter.rangeError("Array buffer allocation failed")
         }
+        val newLength = requestedLength.toInt()
         if (newLength == buffer.byteLength) {
             buffer.moveStorage(interpreter.intrinsics.arrayBufferPrototype, resultResizable)?.let { return it }
         }
         val result = JSArrayBuffer(
             prototype = interpreter.intrinsics.arrayBufferPrototype,
             byteLength = newLength,
-            maxByteLength = resultMaxByteLength,
+            maxByteLength = if (resultResizable) buffer.maxByteLength else newLength,
             isResizable = resultResizable,
         )
         val copyLength = minOf(buffer.byteLength, newLength)

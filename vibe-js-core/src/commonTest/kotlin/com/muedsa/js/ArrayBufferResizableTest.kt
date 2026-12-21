@@ -31,6 +31,52 @@ class ArrayBufferResizableTest {
     }
 
     @Test
+    fun `接近上限的连续扩容复用存储且只清零被舍弃过的区间`() {
+        val buffer = JSArrayBuffer(null, 16384, maxByteLength = 131072, isResizable = true)
+        assertEquals(16384, buffer.storageCapacity)
+        buffer.resize(32768)
+        assertEquals(131072, buffer.storageCapacity)
+        buffer.resize(32767)
+        buffer.resize(32768)
+        buffer.resize(98304) { error("未暴露过的预留区无需再次清零或复制") }
+        buffer.writeBytes(98303, byteArrayOf(42))
+        buffer.resize(65536)
+        buffer.resize(81920)
+        buffer.resize(49152)
+        buffer.resize(131072)
+        assertContentEquals(byteArrayOf(0, 0), buffer.copyBytes(98303, 2))
+    }
+
+    @Test
+    fun `大上限在首次增长到四分之一时仍限制额外预留`() {
+        val buffer = JSArrayBuffer(null, 0, maxByteLength = 8 * 1024 * 1024, isResizable = true)
+        buffer.resize(2 * 1024 * 1024)
+        assertEquals(2 * 1024 * 1024, buffer.storageCapacity)
+    }
+
+    @Test
+    fun `转移长度已转换但超过存储上限时仍先复检源是否已分离`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const source = new ArrayBuffer(4);
+            let errorName;
+            try {
+              source.transferToFixedLength({
+                valueOf() {
+                  source.transfer();
+                  return 2147483648;
+                }
+              });
+            } catch (error) {
+              errorName = error.name;
+            }
+            errorName;
+            """.trimIndent(),
+        )
+        assertEquals("TypeError", result)
+    }
+
+    @Test
     fun `从空缓冲区增长时容量计算不受超大上限影响`() {
         val buffer = JSArrayBuffer(null, 0, maxByteLength = Int.MAX_VALUE, isResizable = true)
         buffer.resize(3)
