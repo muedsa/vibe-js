@@ -70,7 +70,7 @@ class ScheduleTest(unittest.TestCase):
         spec = manifest(2)
         spec["iterations"] = 10000
         plan = list(schedule(spec, 1, ["buffers"]))
-        self.assertEqual(plan[0], "aa 1 0 1 buffers bufferReserve:128:1114154 bufferTransfer:128:42 bufferGrow:128:262186")
+        self.assertEqual(plan[0], "aa 1 0 1 buffers bufferReserve:256:1114154 bufferTransfer:384:42 bufferGrow:384:262186")
         self.assertEqual(plan, list(schedule(manifest(2), 1, ["buffers"])))
         del spec["harnesses"]["buffers"]
         with self.assertRaisesRegex(ValueError, "缺少"):
