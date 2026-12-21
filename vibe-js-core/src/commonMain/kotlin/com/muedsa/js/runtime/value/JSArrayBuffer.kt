@@ -3,10 +3,6 @@ package com.muedsa.js.runtime.value
 /**
  * ArrayBuffer 对象。
  *
- * 当前（L3.5）支持固定长度缓冲区与分离（detach）语义，仍不支持：
- * - 可调整大小（resizable / [[ArrayBufferMaxByteLength]]）尚未实现；
- * - transfer / transferToFixedLength 已支持固定长度缓冲区。
- *
  * [[ArrayBufferData]] 使用 Kotlin 通用标准库的 [ByteArray] 保存，因此长度上限
  * 受 [Int.MAX_VALUE] 约束；更长的请求由构造器按规范抛 RangeError。
  *
@@ -20,15 +16,23 @@ package com.muedsa.js.runtime.value
  * 字节访问只对引擎内部（DataView、TypedArray）开放：规范要求的
  * RangeError/TypeError 由内建方法在调用前完成，本类只做防御性越界检查。
  */
-class JSArrayBuffer(
+class JSArrayBuffer private constructor(
     prototype: JSObject?,
     /** 分配时的字节长度（[[ArrayBufferByteLength]] 的初始值）。 */
     byteLength: Int,
     /** 可调整大小时的上限；固定长度缓冲区等于 [byteLength]。 */
-    val maxByteLength: Int = byteLength,
+    val maxByteLength: Int,
     /** 是否为 resizable ArrayBuffer。 */
-    val isResizable: Boolean = false,
+    val isResizable: Boolean,
+    transferredBytes: ByteArray?,
 ) : JSObject(prototype) {
+
+    constructor(
+        prototype: JSObject?,
+        byteLength: Int,
+        maxByteLength: Int = byteLength,
+        isResizable: Boolean = false,
+    ) : this(prototype, byteLength, maxByteLength, isResizable, transferredBytes = null)
 
     init {
         require(byteLength >= 0) { "byteLength must not be negative" }
@@ -41,7 +45,7 @@ class JSArrayBuffer(
     }
 
     /** [[ArrayBufferData]]：唯一的底层字节存储，不暴露给脚本；resizable 按上限预留。 */
-    private var bytes: ByteArray = ByteArray(if (isResizable) maxByteLength else byteLength)
+    private var bytes: ByteArray = transferredBytes ?: ByteArray(if (isResizable) maxByteLength else byteLength)
 
     /** 当前 [[ArrayBufferByteLength]]。 */
     private var currentByteLength: Int = byteLength
@@ -50,7 +54,7 @@ class JSArrayBuffer(
      * 分离状态。
      *
      * 对应规范中 [[ArrayBufferData]] 为 null 的状态；分离后 [byteLength] 归 0，
-     * 底层 [bytes] 虽仍由本对象持有，但所有入口都会因长度为 0 而拒绝访问。
+     * 旧视图即使仍引用本对象，也不会继续持有分离前的字节存储。
      */
     var isDetached: Boolean = false
         private set
@@ -76,6 +80,7 @@ class JSArrayBuffer(
      */
     fun resize(newLength: Int) {
         check(isResizable) { "Cannot resize a fixed-length ArrayBuffer" }
+        check(!isDetached) { "Cannot resize a detached ArrayBuffer" }
         require(newLength in 0..maxByteLength) {
             "newLength must be between 0 and maxByteLength"
         }
@@ -94,7 +99,22 @@ class JSArrayBuffer(
      * 之类的宿主钩子重复调用而不改变结果。
      */
     fun detach() {
+        if (isDetached) return
+        bytes = ByteArray(0)
         isDetached = true
+    }
+
+    /** 等长转移可直接移交存储。转为固定长度时不保留原缓冲区的闲置容量。 */
+    internal fun moveStorage(prototype: JSObject, preserveResizable: Boolean): JSArrayBuffer? {
+        check(!isDetached && !isImmutable)
+        val resizable = preserveResizable && isResizable
+        if (!resizable && bytes.size != byteLength) return null
+        // 目标对象仍要通过正常的对象配额检查。构造失败时源和它的视图必须保持可用。
+        val target = JSArrayBuffer(
+            prototype, byteLength, if (resizable) maxByteLength else byteLength, resizable, bytes,
+        )
+        detach()
+        return target
     }
 
     /** 宿主按字节复制缓冲区中的一段数据。返回独立副本，允许在离开引擎执行线程后使用。 */

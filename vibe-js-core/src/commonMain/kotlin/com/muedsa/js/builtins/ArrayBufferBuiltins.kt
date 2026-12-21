@@ -21,7 +21,7 @@ import com.muedsa.js.runtime.value.PropertyKey
  * - `slice` 在分离时抛 TypeError（含 species 构造期间被分离的复检）；
  * - `isView` 识别 DataView 与全部 TypedArray（含 BigInt64Array/BigUint64Array），
  *   分离后仍返回 true；
- * - 支持固定长度缓冲区的 transfer / transferToFixedLength；resizable 仍不支持（L3.6）。
+ * - transfer 保留可调整上限，transferToFixedLength 和 transferToImmutable 返回固定长度。
  */
 object ArrayBufferBuiltins {
 
@@ -246,7 +246,6 @@ object ArrayBufferBuiltins {
         )
 
         // ES2024 ArrayBuffer.prototype.transfer / transferToFixedLength。
-        // 固定长度缓冲区上二者语义一致；resizable 源暂不支持。
         prototype.defineDataProperty(
             key = PropertyKey.Str("transfer"),
             value = BuiltinHelpers.method(intrinsics, "transfer", 0) { interpreter, thisValue, args ->
@@ -274,39 +273,13 @@ object ArrayBufferBuiltins {
         prototype.defineDataProperty(
             key = PropertyKey.Str("transferToImmutable"),
             value = BuiltinHelpers.method(intrinsics, "transferToImmutable", 0) { interpreter, thisValue, args ->
-                val buffer = requireArrayBuffer(
+                transferBuffer(
                     interpreter,
                     thisValue,
+                    args,
                     "ArrayBuffer.prototype.transferToImmutable",
-                )
-                val lengthArgument = args.getOrNull(0)
-                val newLength = if (lengthArgument == null || lengthArgument is JSUndefined) {
-                    buffer.byteLength
-                } else {
-                    val index = interpreter.toIndex(lengthArgument)
-                    if (index > MAX_BYTE_LENGTH.toLong()) {
-                        interpreter.rangeError("Array buffer allocation failed")
-                    }
-                    index.toInt()
-                }
-                // 规范要求先完成 newLength 的副作用，再检查 detached/immutable。
-                if (buffer.isDetached) {
-                    interpreter.typeError("ArrayBuffer.prototype.transferToImmutable called on a detached ArrayBuffer")
-                }
-                if (buffer.isImmutable) {
-                    interpreter.typeError("ArrayBuffer.prototype.transferToImmutable called on an immutable ArrayBuffer")
-                }
-                val result = JSArrayBuffer(
-                    prototype = interpreter.intrinsics.arrayBufferPrototype,
-                    byteLength = newLength,
-                )
-                val copyLength = minOf(buffer.byteLength, newLength)
-                if (copyLength > 0) {
-                    buffer.copyInto(result, start = 0, targetStart = 0, count = copyLength)
-                }
-                result.markImmutable()
-                buffer.detach()
-                result
+                    preserveResizable = false,
+                ).also { it.markImmutable() }
             },
         )
         prototype.defineDataProperty(
@@ -388,23 +361,15 @@ object ArrayBufferBuiltins {
         registry.defineGlobal("ArrayBuffer", constructor)
     }
 
-    /**
-     * ArrayBufferCopyAndDetach 的固定长度子集。
-     *
-     * 先按新长度构造 `%ArrayBuffer%`，复制 min(新旧长度) 字节，最后分离源缓冲区。
-     * resizable 源尚未支持，因此 `transfer` 与 `transferToFixedLength` 共用此实现。
-     */
+    /** ArrayBufferCopyAndDetach 在目标创建和复制成功后才能分离源。 */
     private suspend fun transferBuffer(
         interpreter: Interpreter,
         thisValue: JSValue,
         args: List<JSValue>,
         name: String,
         preserveResizable: Boolean,
-    ): JSValue {
+    ): JSArrayBuffer {
         val buffer = requireArrayBuffer(interpreter, thisValue, name)
-        if (buffer.isDetached) {
-            interpreter.typeError("$name called on a detached ArrayBuffer")
-        }
         val lengthArgument = args.getOrNull(0)
         val newLength = if (lengthArgument == null || lengthArgument is JSUndefined) {
             buffer.byteLength
@@ -415,6 +380,10 @@ object ArrayBufferBuiltins {
             }
             index.toInt()
         }
+        // ToIndex 可执行用户代码，可能已调整源长度或转移了底层存储。
+        if (buffer.isDetached) {
+            interpreter.typeError("$name called on a detached ArrayBuffer")
+        }
         if (buffer.isImmutable) {
             interpreter.typeError("$name called on an immutable ArrayBuffer")
         }
@@ -423,6 +392,9 @@ object ArrayBufferBuiltins {
         if (newLength > resultMaxByteLength) {
             interpreter.rangeError("Array buffer allocation failed")
         }
+        if (newLength == buffer.byteLength) {
+            buffer.moveStorage(interpreter.intrinsics.arrayBufferPrototype, resultResizable)?.let { return it }
+        }
         val result = JSArrayBuffer(
             prototype = interpreter.intrinsics.arrayBufferPrototype,
             byteLength = newLength,
@@ -430,8 +402,12 @@ object ArrayBufferBuiltins {
             isResizable = resultResizable,
         )
         val copyLength = minOf(buffer.byteLength, newLength)
-        if (copyLength > 0) {
-            buffer.copyInto(result, start = 0, targetStart = 0, count = copyLength)
+        var offset = 0
+        while (offset < copyLength) {
+            interpreter.checkExecution()
+            val count = minOf(copyLength - offset, 16 * 1024)
+            buffer.copyInto(result, start = offset, targetStart = offset, count = count)
+            offset += count
         }
         buffer.detach()
         return result

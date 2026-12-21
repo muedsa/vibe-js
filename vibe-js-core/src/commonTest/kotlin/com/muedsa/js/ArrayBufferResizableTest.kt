@@ -14,6 +14,32 @@ import kotlin.test.assertTrue
 class ArrayBufferResizableTest {
 
     @Test
+    fun `转移长度转换中分离源时只允许第一次转移成功`() = runTest {
+        val runtime = TestRuntime()
+        val result = runtime.evalString(
+            """
+            const source = new ArrayBuffer(4);
+            const old = new Uint8Array(source);
+            old[0] = 42;
+            let moved;
+            let errorName;
+            try {
+              source.transfer({
+                valueOf() {
+                  moved = source.transferToFixedLength();
+                  return 4;
+                }
+              });
+            } catch (error) {
+              errorName = error.name;
+            }
+            [errorName, source.detached, old.length, new Uint8Array(moved)[0]].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("TypeError:true:0:42", result)
+    }
+
+    @Test
     fun `扩缩容保留前缀并给跟踪视图和恢复的固定视图提供零字节`() = runTest {
         val runtime = TestRuntime()
         val result = runtime.evalString(

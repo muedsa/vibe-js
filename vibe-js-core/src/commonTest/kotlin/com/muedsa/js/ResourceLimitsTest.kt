@@ -503,6 +503,22 @@ class ResourceLimitsTest {
     }
 
     @Test
+    fun `等长转移不能绕过对象预算且失败后源缓冲区仍可用`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxObjectCount = 1))
+        try {
+            engine.run("const source = new ArrayBuffer(8);")
+            val error = assertFailsWith<ResourceLimitException> {
+                engine.run("({}, source.transfer())")
+            }
+            assertEquals(ResourceLimitKind.OBJECT_COUNT, error.kind)
+            assertEquals(2L, error.actualValue)
+            assertEquals(8.0, assertIs<JSNumber>(engine.run("source.transfer().byteLength")).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `原生 Promise resolve 只为新建的 Promise 消耗对象预算`() = runTest {
         val engine = Engine(limits = EngineLimits(maxObjectCount = 1))
         try {

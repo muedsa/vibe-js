@@ -31,6 +31,25 @@ import kotlin.test.assertTrue
 class RuntimeLimitsTest {
 
     @Test
+    fun `不同长度转移在复制中耗尽预算后源缓冲区与视图仍然有效`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxSteps = 32))
+        try {
+            engine.run(
+                """
+                const source = new ArrayBuffer(1048576);
+                const view = new Uint8Array(source);
+                view[1048575] = 42;
+                """.trimIndent(),
+            )
+            assertFailsWith<ExecutionLimitException> { engine.run("source.transfer(1048577)") }
+            assertEquals(42.0, assertIs<JSNumber>(engine.run("view[1048575]")).value)
+            assertEquals(1048576.0, assertIs<JSNumber>(engine.run("source.transfer().byteLength")).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `同类型 TypedArray 的大块 set 消耗执行预算且中止后仍可复制小视图`() = runTest {
         val engine = Engine(limits = EngineLimits(maxSteps = 32))
         try {
