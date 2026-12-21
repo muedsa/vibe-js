@@ -148,7 +148,7 @@ object ArrayBufferBuiltins {
                 if (newLength > buffer.maxByteLength.toLong()) {
                     interpreter.rangeError("newLength exceeds maxByteLength")
                 }
-                buffer.resize(newLength.toInt())
+                buffer.resize(newLength.toInt()) { interpreter.checkExecution() }
                 JSUndefined
             },
         )
@@ -402,12 +402,9 @@ object ArrayBufferBuiltins {
             isResizable = resultResizable,
         )
         val copyLength = minOf(buffer.byteLength, newLength)
-        var offset = 0
-        while (offset < copyLength) {
+        buffer.forByteBlocks(0, copyLength) { start, end ->
             interpreter.checkExecution()
-            val count = minOf(copyLength - offset, 16 * 1024)
-            buffer.copyInto(result, start = offset, targetStart = offset, count = count)
-            offset += count
+            buffer.copyInto(result, start = start, targetStart = start, count = end - start)
         }
         buffer.detach()
         return result

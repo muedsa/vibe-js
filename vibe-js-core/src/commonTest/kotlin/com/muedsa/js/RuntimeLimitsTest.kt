@@ -31,6 +31,28 @@ import kotlin.test.assertTrue
 class RuntimeLimitsTest {
 
     @Test
+    fun `调整 ArrayBuffer 时复制或清零耗尽预算都不改变可见范围`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxSteps = 32))
+        try {
+            engine.run(
+                """
+                const source = new ArrayBuffer(1048576, { maxByteLength: 2097152 });
+                const view = new Uint8Array(source);
+                view[0] = 42;
+                """.trimIndent(),
+            )
+            assertFailsWith<ExecutionLimitException> { engine.run("source.resize(2097152)") }
+            assertEquals(1048576.0, assertIs<JSNumber>(engine.run("view.length")).value)
+            engine.run("source.resize(393216)")
+            assertFailsWith<ExecutionLimitException> { engine.run("source.resize(1048576)") }
+            assertEquals(393216.0, assertIs<JSNumber>(engine.run("view.length")).value)
+            assertEquals(42.0, assertIs<JSNumber>(engine.run("view[0]")).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `不同长度转移在复制中耗尽预算后源缓冲区与视图仍然有效`() = runTest {
         val engine = Engine(limits = EngineLimits(maxSteps = 32))
         try {

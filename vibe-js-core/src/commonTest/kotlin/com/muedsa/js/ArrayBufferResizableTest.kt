@@ -14,6 +14,34 @@ import kotlin.test.assertTrue
 class ArrayBufferResizableTest {
 
     @Test
+    fun `大上限缓冲区按需分配且大幅缩容和分离后释放多余存储`() {
+        val buffer = JSArrayBuffer(null, 1024, maxByteLength = 8 * 1024 * 1024, isResizable = true)
+        assertEquals(1024, buffer.storageCapacity)
+        buffer.resize(1025)
+        val grown = buffer.storageCapacity
+        assertTrue(grown in 1026 until buffer.maxByteLength)
+        buffer.resize(1026)
+        assertEquals(grown, buffer.storageCapacity)
+        buffer.resize(1)
+        assertEquals(1, buffer.storageCapacity)
+        buffer.detach()
+        buffer.detach()
+        assertEquals(0, buffer.storageCapacity)
+        assertFailsWith<IllegalStateException> { buffer.resize(1024) }
+    }
+
+    @Test
+    fun `从空缓冲区增长时容量计算不受超大上限影响`() {
+        val buffer = JSArrayBuffer(null, 0, maxByteLength = Int.MAX_VALUE, isResizable = true)
+        buffer.resize(3)
+        buffer.writeBytes(0, byteArrayOf(1, 2, 3))
+        buffer.resize(4)
+        assertContentEquals(byteArrayOf(1, 2, 3, 0), buffer.copyBytes(0, 4))
+        buffer.resize(0)
+        assertEquals(0, buffer.storageCapacity)
+    }
+
+    @Test
     fun `转移长度转换中分离源时只允许第一次转移成功`() = runTest {
         val runtime = TestRuntime()
         val result = runtime.evalString(

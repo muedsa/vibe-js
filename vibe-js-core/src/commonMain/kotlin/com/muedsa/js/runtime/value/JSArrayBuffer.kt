@@ -44,8 +44,11 @@ class JSArrayBuffer private constructor(
         }
     }
 
-    /** [[ArrayBufferData]]：唯一的底层字节存储，不暴露给脚本；resizable 按上限预留。 */
-    private var bytes: ByteArray = transferredBytes ?: ByteArray(if (isResizable) maxByteLength else byteLength)
+    /** 上限只约束可调整范围。视图始终经缓冲区访问，不保存字节数组的引用。 */
+    private var bytes: ByteArray = transferredBytes ?: ByteArray(byteLength)
+
+    /** 实际占用的字节槽位数，独立于脚本可见的长度与上限。 */
+    internal val storageCapacity: Int get() = bytes.size
 
     /** 当前 [[ArrayBufferByteLength]]。 */
     private var currentByteLength: Int = byteLength
@@ -78,17 +81,52 @@ class JSArrayBuffer private constructor(
      *
      * 调用方负责完成品牌/可调整性/detached 与 ToIndex 检查。
      */
-    fun resize(newLength: Int) {
+    fun resize(newLength: Int) = resize(newLength) {}
+
+    /** 宿主直接调整时没有脚本预算，JS 入口在分配及每次分块操作前检查执行预算。 */
+    internal inline fun resize(newLength: Int, checkpoint: () -> Unit) {
         check(isResizable) { "Cannot resize a fixed-length ArrayBuffer" }
         check(!isDetached) { "Cannot resize a detached ArrayBuffer" }
         require(newLength in 0..maxByteLength) {
             "newLength must be between 0 and maxByteLength"
         }
         val oldLength = currentByteLength
-        if (newLength > oldLength) {
-            bytes.fill(0, oldLength, newLength)
+        if (newLength == oldLength) return
+        val capacity = storageCapacity
+        val nextCapacity = when {
+            // 逐次小幅增长时按倍数扩容，先限制增量避免 Int 溢出。
+            newLength > capacity -> maxOf(newLength, capacity + minOf(capacity, maxByteLength - capacity))
+            // 留出扩缩之间的间隔，避免长度在容量边界附近反复改变时来回复制。
+            newLength < oldLength && newLength <= capacity / 4 -> newLength
+            else -> capacity
         }
+        if (nextCapacity != capacity) {
+            checkpoint()
+            val next = ByteArray(nextCapacity)
+            // 只复制可见前缀，不能恢复过去缩容时舍弃的字节。
+            forByteBlocks(0, minOf(oldLength, newLength)) { start, end ->
+                checkpoint()
+                bytes.copyInto(next, start, start, end)
+            }
+            bytes = next
+        } else if (newLength > oldLength) {
+            forByteBlocks(oldLength, newLength) { start, end ->
+                checkpoint()
+                bytes.fill(0, start, end)
+            }
+        }
+        // 预算中断时新存储尚未发布，原地清零也只触及旧长度以外的字节。
         currentByteLength = newLength
+    }
+
+    /** 与 TypedArray.set 使用相同的 16 KiB 粒度；末块按剩余长度计算以免越过 Int 上限。 */
+    internal inline fun forByteBlocks(start: Int, end: Int, block: (Int, Int) -> Unit) {
+        var offset = start
+        while (offset < end) {
+            val next = offset + minOf(end - offset, 16 * 1024)
+            block(offset, next)
+            offset = next
+        }
     }
 
     /**
