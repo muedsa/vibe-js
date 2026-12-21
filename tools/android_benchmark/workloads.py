@@ -35,9 +35,10 @@ def cases(n):
         "setSmall": Case("typedarray", "Uint8Array.set 64 B", 512, 42),
         "setLarge": Case("typedarray", "Uint8Array.set 256 KiB", 384, 42),
         "setOverlap": Case("typedarray", "Uint8Array.set 64 KiB 向右重叠", 512, 42),
-        "forLetSum": Case("loops", "for (let) 求和", 1, 49_995_000),
-        "forLetArrayRead": Case("loops", "for (let) 数组读取", 1, 45_000),
-        "forLetCaptured": Case("loops", "for (let) 闭包捕获", 1, 49_995_000),
+        # 单次一万轮仍出现 ART 分配计数未递增，合并四次独立执行，逐次校验返回值。
+        "forLetSum": Case("loops", "for (let) 求和", 4, 49_995_000),
+        "forLetArrayRead": Case("loops", "for (let) 数组读取", 4, 45_000),
+        "forLetCaptured": Case("loops", "for (let) 闭包捕获", 4, 49_995_000),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),

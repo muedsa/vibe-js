@@ -59,7 +59,7 @@ class ScheduleTest(unittest.TestCase):
         spec = manifest(2)
         spec["iterations"] = 50000
         plan = list(schedule(spec, 1, ["compute", "loops"]))
-        self.assertEqual(plan[2], "aa 1 0 1 loops forLetSum:1:49995000 forLetArrayRead:1:45000 forLetCaptured:1:49995000")
+        self.assertEqual(plan[2], "aa 1 0 1 loops forLetSum:4:49995000 forLetArrayRead:4:45000 forLetCaptured:4:49995000")
         self.assertEqual([s for s in plan if " loops " in s], list(schedule(manifest(2), 1, ["loops"])))
         del spec["harnesses"]["loops"]
         self.assertEqual(list(schedule(spec, 1, ["compute"])), [s for s in plan if " compute " in s])
