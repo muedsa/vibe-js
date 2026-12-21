@@ -55,6 +55,17 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["typedarray"]))
 
+    def test_for_let_uses_fixed_iterations_and_its_own_suite(self):
+        spec = manifest(2)
+        spec["iterations"] = 50000
+        plan = list(schedule(spec, 1, ["compute", "loops"]))
+        self.assertEqual(plan[2], "aa 1 0 1 loops forLetSum:1:49995000 forLetArrayRead:1:45000 forLetCaptured:1:49995000")
+        self.assertEqual([s for s in plan if " loops " in s], list(schedule(manifest(2), 1, ["loops"])))
+        del spec["harnesses"]["loops"]
+        self.assertEqual(list(schedule(spec, 1, ["compute"])), [s for s in plan if " compute " in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["loops"]))
+
     def test_reject_invalid_selection(self):
         for suites in ([], ["async", "async"], ["unknown"]):
             with self.assertRaises(ValueError):

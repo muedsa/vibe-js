@@ -1,6 +1,7 @@
 import benchmark.AsyncBenchmark
 import benchmark.ComputeBenchmark
 import benchmark.EngineLifecycleBenchmark
+import benchmark.ForLetBenchmark
 import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
 import benchmark.PromiseResolveBenchmark
@@ -16,6 +17,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
         "compute" -> ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
+        "loops" -> ForLetBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
@@ -28,6 +30,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         when (bench) {
             is ComputeBenchmark -> bench.tearDown()
             is TypedArraySetBenchmark -> bench.tearDown()
+            is ForLetBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
@@ -62,6 +65,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "setSmall" -> record { bench.setSmall() }
                 "setLarge" -> record { bench.setLarge() }
                 "setOverlap" -> record { bench.setOverlap() }
+                else -> error(name)
+            }
+            is ForLetBenchmark -> when (name) {
+                "forLetSum" -> record { bench.forLetSum() }
+                "forLetArrayRead" -> record { bench.forLetArrayRead() }
+                "forLetCaptured" -> record { bench.forLetCaptured() }
                 else -> error(name)
             }
             is AsyncBenchmark -> when (name) {
