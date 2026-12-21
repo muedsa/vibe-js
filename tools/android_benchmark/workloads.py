@@ -29,9 +29,11 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
-        "setSmall": Case("typedarray", "Uint8Array.set 64 B", 128, 42),
-        "setLarge": Case("typedarray", "Uint8Array.set 256 KiB", 64, 42),
-        "setOverlap": Case("typedarray", "Uint8Array.set 64 KiB 向右重叠", 64, 42),
+        # 批量复制消除了整段临时数组。放大批次以跨过 ART 计数更新间隔，
+        # 同时限制 256 KiB 场景的调用数，给逐字节复制的旧版本留出运行时间。
+        "setSmall": Case("typedarray", "Uint8Array.set 64 B", 256, 42),
+        "setLarge": Case("typedarray", "Uint8Array.set 256 KiB", 192, 42),
+        "setOverlap": Case("typedarray", "Uint8Array.set 64 KiB 向右重叠", 256, 42),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),
