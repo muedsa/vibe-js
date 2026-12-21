@@ -1,9 +1,11 @@
 package com.muedsa.js
 
 import com.muedsa.js.runtime.exception.JSException
+import com.muedsa.js.runtime.value.JSArrayBuffer
 import com.muedsa.js.runtime.value.JSError
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -379,6 +381,70 @@ class TypedArrayTest {
             """.trimIndent()
         )
         assertEquals("0,1,2,3,0|4|5|6|1,1,2,3,5|2,3,4,4,5", result)
+    }
+
+    @Test
+    fun `同类型 set 在不同缓冲区按视图偏移和目标元素下标保留 NaN 位模式与负零`() = runTest {
+        val runtime = TestRuntime()
+        val result = runtime.evalString(
+            """
+            const bits = new Uint32Array([1, 0x7fc01234, 0x80000000, 2]);
+            const source = new Float32Array(bits.buffer, 4, 2);
+            const output = new Uint32Array([10, 11, 12, 13, 14]);
+            const target = new Float32Array(output.buffer, 4, 3);
+            const result = target.set(source, 1);
+            target.set(new Float32Array(0), target.length);
+            bits[1] = 0;
+            [result === undefined, output.join(',')].join('|');
+            """.trimIndent(),
+        )
+        assertEquals("true|10,11,2143294004,2147483648,14", result)
+    }
+
+    @Test
+    fun `同类型 set 在共享缓冲区跨块双向重叠或原地复制都等价于读取源快照`() = runTest {
+        val runtime = TestRuntime()
+        val count = 32_769
+        val original = ByteArray(count * 4 + 32) { (it * 31 + (it ushr 8)).toByte() }
+        val buffer = JSArrayBuffer(runtime.engine.intrinsics.arrayBufferPrototype, original.size)
+        runtime.engine.registry.defineGlobal("buffer", buffer)
+        runtime.eval(
+            $$"""
+            const source = new Uint32Array(buffer, 12, $${count});
+            const target = new Uint32Array(buffer, 4);
+            """.trimIndent(),
+        )
+        // 目标起点分别在源起点前、相同位置和后一个元素，连同首尾未写入区一起校验。
+        for (offset in 1..3) {
+            buffer.writeBytes(0, original)
+            runtime.eval("target.set(source, $offset);")
+            val expected = original.copyInto(original.copyOf(), 4 + offset * 4, 12, 12 + count * 4)
+            assertContentEquals(expected, buffer.copyBytes(0, original.size), "offset=$offset")
+        }
+    }
+
+    @Test
+    fun `同类型 set 在偏移转换后使用当前视图长度并拒绝已越界或分离的源`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
+            const tracking = new Uint16Array(buffer, 2);
+            const fixed = new Uint16Array(buffer, 2, 3);
+            tracking[0] = 42;
+            const target = new Uint16Array([1, 2, 3]);
+            target.set(tracking, {
+              valueOf() {
+                buffer.resize(4);
+                return 2;
+              }
+            });
+            """.trimIndent(),
+        )
+        assertErrorName(runtime, "target.set(fixed);", "TypeError")
+        assertErrorName(runtime, "target.set(tracking, 3);", "RangeError")
+        assertErrorName(runtime, "target.set(tracking, { valueOf() { buffer.transfer(); return 0; } });", "TypeError")
+        assertEquals("1,2,42", runtime.evalString("target.join(',')"))
     }
 
     @Test
