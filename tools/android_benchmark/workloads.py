@@ -40,9 +40,10 @@ def cases(n):
         "forLetSum": Case("loops", "for (let) 求和", 4, 49_995_000),
         "forLetArrayRead": Case("loops", "for (let) 数组读取", 4, 45_000),
         "forLetCaptured": Case("loops", "for (let) 闭包捕获", 4, 49_995_000),
-        "bufferReserve": Case("buffers", "ArrayBuffer 64 KiB，上限 1 MiB", 256, 65536 + 1048576 + 42),
-        "bufferTransfer": Case("buffers", "ArrayBuffer 256 KiB 等长转移", 384, 42),
-        "bufferGrow": Case("buffers", "ArrayBuffer 32 KiB 逐步增至 256 KiB", 384, 262144 + 42),
+        # 大数组场景曾读到不递增的分配计数。按单次分配量估算，让每批累计分配跨过 192 MiB 的测试堆上限。
+        "bufferReserve": Case("buffers", "ArrayBuffer 64 KiB，上限 1 MiB", 2560, 65536 + 1048576 + 42),
+        "bufferTransfer": Case("buffers", "ArrayBuffer 256 KiB 等长转移", 768, 42),
+        "bufferGrow": Case("buffers", "ArrayBuffer 32 KiB 逐步增至 256 KiB", 768, 262144 + 42),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),
