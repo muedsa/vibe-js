@@ -4,6 +4,7 @@ import benchmark.EngineLifecycleBenchmark
 import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
 import benchmark.PromiseResolveBenchmark
+import benchmark.TypedArraySetBenchmark
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSPromise
@@ -14,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
         "compute" -> ComputeBenchmark().apply { setUp() }
+        "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
@@ -25,6 +27,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
     override fun close() {
         when (bench) {
             is ComputeBenchmark -> bench.tearDown()
+            is TypedArraySetBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
@@ -53,6 +56,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "bitwiseLoop" -> record { bench.bitwiseLoop() }
                 "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
                 "functionCallLoop" -> record { bench.functionCallLoop() }
+                else -> error(name)
+            }
+            is TypedArraySetBenchmark -> when (name) {
+                "setSmall" -> record { bench.setSmall() }
+                "setLarge" -> record { bench.setLarge() }
+                "setOverlap" -> record { bench.setOverlap() }
                 else -> error(name)
             }
             is AsyncBenchmark -> when (name) {

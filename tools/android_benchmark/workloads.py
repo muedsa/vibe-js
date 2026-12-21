@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
+    "typedarray": "TypedArraySetBenchmark.kt",
     "async": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
@@ -28,6 +29,9 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
+        "setSmall": Case("typedarray", "Uint8Array.set 64 B", 128, 42),
+        "setLarge": Case("typedarray", "Uint8Array.set 256 KiB", 64, 42),
+        "setOverlap": Case("typedarray", "Uint8Array.set 64 KiB 向右重叠", 64, 42),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),
