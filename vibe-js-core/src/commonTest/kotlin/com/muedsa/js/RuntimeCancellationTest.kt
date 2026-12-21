@@ -33,6 +33,7 @@ class RuntimeCancellationTest {
             "while (i < 10000) { i++; }",
             "do { i++; } while (i < 10000);",
             "for (; i < 10000; i++) {}",
+            "for (let j = 0; j < 10000; j++) { i++; }",
             "for (let key in items) { i++; }",
             "for (let value of items) { i++; }",
             // 严格模式尾调用不增长宿主调用栈，也需要响应取消。

@@ -233,6 +233,7 @@ class RuntimeLimitsTest {
         for (source in listOf(
             "while (true) {}",
             "for (;;) ;",
+            "for (let i = 0; ; i++) {}",
             "do {} while (true);",
             "function f() { 'use strict'; return f(); } f();",
             "for (let x of { [Symbol.iterator]: function () { return { next: function () { return {done: false}; } }; } }) {}",

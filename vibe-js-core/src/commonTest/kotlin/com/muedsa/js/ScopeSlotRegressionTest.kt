@@ -1,6 +1,7 @@
 package com.muedsa.js
 
 import com.muedsa.js.runtime.Engine
+import com.muedsa.js.runtime.value.JSNativeFunction
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSValue
 import kotlinx.coroutines.test.runTest
@@ -22,6 +23,27 @@ class ScopeSlotRegressionTest {
     private fun text(value: JSValue): String = when (value) {
         is JSString -> value.value
         else -> value.toPrimitiveString()
+    }
+
+    @Test
+    fun `宿主在循环中途动态创建闭包后仍保留当轮绑定`() = runTest {
+        val engine = Engine()
+        try {
+            engine.registry.defineGlobal("capture", JSNativeFunction("capture") { interpreter, _, _ ->
+                interpreter.evaluateEvalSource("() => i")
+            })
+            @Language("JavaScript")
+            val source = """
+                const readers = [];
+                for (let [i, step] = [0, 2]; i < 8; i += step) {
+                  if (i >= 4) readers.push(capture());
+                }
+                [readers[0](), readers[1]()].join(":");
+            """.trimIndent()
+            assertEquals("4:6", text(engine.run(source)))
+        } finally {
+            engine.close()
+        }
     }
 
     @Test
@@ -58,6 +80,115 @@ class ScopeSlotRegressionTest {
             """.trimIndent(),
         )
         assertEquals("0:1:2", text(result))
+    }
+
+    @Test
+    fun `普通 for 的 let 绑定在带标签的继续和退出后恢复外层环境`() = runTest {
+        val result = script(
+            """
+            let index = 90;
+            let sum = 0;
+            outer: for (let index = 0, step = 2; index < 10; index += step) {
+              for (let j = 0; j < 3; j++) {
+                if (index === 6) break outer;
+                if (j === 1) continue outer;
+                sum += index;
+              }
+            }
+            [sum, index, typeof step, typeof j].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("6:90:undefined:undefined", text(result))
+    }
+
+    @Test
+    fun `初始化器条件和更新表达式分别保留各自的 let 绑定`() = runTest {
+        val result = script(
+            """
+            let initial;
+            for (let i = (initial = () => i, 0); i < 2; i++) {}
+            const checks = [];
+            for (let i = 0; (checks.push(() => i), i < 2); i++) {}
+            const updates = [];
+            for (let i = 0; i < 2; updates.push(() => i), i++) {}
+            [initial(), checks[0](), checks[1](), checks[2](), updates[0](), updates[1]()].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:0:1:2:1:2", text(result))
+    }
+
+    @Test
+    fun `嵌套循环的对象访问器同时捕获内外两层 let`() = runTest {
+        val result = script(
+            """
+            const objects = [];
+            for (let i = 0; i < 2; i++) {
+              for (let j = 0; j < 2; j++) {
+                objects.push({
+                  get value() {
+                    return i * 10 + j;
+                  }
+                });
+              }
+            }
+            objects.map(item => item.value).join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:1:10:11", text(result))
+    }
+
+    @Test
+    fun `嵌套循环抛错时既不丢失内层捕获也不清除已有的外层捕获`() = runTest {
+        val result = script(
+            """
+            const readers = [];
+            for (let i = 0; i < 2; i++) {
+              try {
+                for (let j = 0; j < 1; j++) {
+                  readers.push(() => i);
+                  throw j;
+                }
+              } catch (error) {
+                for (let k = 0; k < 1; k++) {}
+              }
+            }
+            [readers[0](), readers[1]()].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:1", text(result))
+    }
+
+    @Test
+    fun `类字段在循环结束后实例化仍读取创建类时的 let`() = runTest {
+        val result = script(
+            """
+            const types = [];
+            for (let i = 0; i < 2; i++) {
+              types.push(class {
+                value = i;
+              });
+            }
+            types.map(Type => new Type().value).join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:1", text(result))
+    }
+
+    @Test
+    fun `直接 eval 和嵌套模板中的箭头均可保留逐轮 let`() = runTest {
+        val result = script(
+            $$"""
+            const readers = [];
+            for (let i = 0; i < 2; i++) {
+              readers.push(eval("() => i"));
+            }
+            for (let i = 2; i < 4; i++) {
+              `${`${readers.push(() => i)}`}`;
+            }
+            readers.map(read => read()).join(":");
+            """.trimIndent(),
+        )
+        assertEquals("0:1:2:3", text(result))
     }
 
     @Test
