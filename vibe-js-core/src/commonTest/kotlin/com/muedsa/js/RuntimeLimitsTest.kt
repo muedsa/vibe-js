@@ -31,6 +31,24 @@ import kotlin.test.assertTrue
 class RuntimeLimitsTest {
 
     @Test
+    fun `同类型 TypedArray 的大块 set 消耗执行预算且中止后仍可复制小视图`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxSteps = 32))
+        try {
+            engine.run(
+                """
+                const source = new Uint8Array(1048576);
+                const target = new Uint8Array(1048576);
+                const small = new Uint8Array([42]);
+                """.trimIndent(),
+            )
+            assertFailsWith<ExecutionLimitException> { engine.run("target.set(source);") }
+            assertEquals(42.0, assertIs<JSNumber>(engine.run("target.set(small); target[0];")).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `内建数组与迭代正则循环使用宿主预算而不返回被截断的结果`() = runTest {
         val sources = listOf(
             "Array.from({length:1000001})",

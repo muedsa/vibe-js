@@ -258,27 +258,6 @@ class JSTypedArray(
         view.setFloat16(index * bytesPerElement, value, LITTLE_ENDIAN)
     }
 
-    /**
-     * 同元素类型的原始字节拷贝（保留 NaN payload 与 -0 位模式）。
-     *
-     * 同一缓冲区上的重叠拷贝先落入临时字节数组，避免正向覆盖。
-     */
-    internal fun copyRawTo(target: JSTypedArray, sourceStart: Int, targetStart: Int, count: Int) {
-        if (count <= 0 || buffer.isDetached || target.buffer.isDetached) return
-        val safeCount = rawCopyCount(target, sourceStart, targetStart, count)
-        if (safeCount <= 0) return
-        val byteCount = safeCount * bytesPerElement
-        val sourceOffset = byteOffset + sourceStart * bytesPerElement
-        val targetOffset = target.byteOffset + targetStart * bytesPerElement
-        val temp = ByteArray(byteCount)
-        for (index in 0 until byteCount) {
-            temp[index] = buffer.getByte(sourceOffset + index)
-        }
-        for (index in 0 until byteCount) {
-            target.buffer.setByte(targetOffset + index, temp[index])
-        }
-    }
-
     /** 正序逐字节拷贝；同一缓冲区的不同视图按规范会观察到前向覆盖。 */
     internal fun copyRawToForward(target: JSTypedArray, sourceStart: Int, targetStart: Int, count: Int) {
         if (count <= 0 || buffer.isDetached || target.buffer.isDetached) return
@@ -355,16 +334,20 @@ class JSTypedArray(
     }
 
     /**
-     * 字节级拷贝另一个同类型 TypedArray 的全部元素。
+     * 同类型构造与 set 按原始字节复制，保留 NaN payload 和负零位模式。
      *
-     * 用于 `new T(另一个同类型 TypedArray)` 与 `set` 的快速路径；
-     * 长度不匹配时只拷贝两者较短的部分（调用方已按规范做长度检查）。
+     * 起点相对各自视图，以元素为单位。调用方已校验类型、视图状态和区间。
      */
-    internal fun copyElementsFrom(source: JSTypedArray, count: Int) {
+    internal fun copyElementsFrom(
+        source: JSTypedArray,
+        count: Int,
+        sourceStart: Int = 0,
+        targetStart: Int = 0,
+    ) {
         source.buffer.copyInto(
             target = buffer,
-            start = source.byteOffset,
-            targetStart = byteOffset,
+            start = source.byteOffset + sourceStart * bytesPerElement,
+            targetStart = byteOffset + targetStart * bytesPerElement,
             count = count * bytesPerElement,
         )
     }

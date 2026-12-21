@@ -37,6 +37,9 @@ import kotlin.math.truncate
  */
 internal object TypedArrayBuiltins {
 
+    /** 限制两次执行检查之间的复制量，块边界对齐所有元素宽度。 */
+    private const val SET_BLOCK_BYTES = 16 * 1024
+
     /** 创建 11 个构造器、它们各自的原型与全局绑定。 */
     fun install(registry: BuiltinRegistry) {
         val intrinsics = registry.intrinsics
@@ -1326,8 +1329,20 @@ internal object TypedArrayBuiltins {
             }
             val start = targetOffset.toInt()
             if (source.type == target.type) {
-                // 规范：相同元素类型按原始字节拷贝以保留 NaN payload/负零。
-                source.copyRawTo(target, sourceStart = 0, targetStart = start, count = sourceLength)
+                // copyInto 保证单块内的重叠安全。共享缓冲区向右复制时从尾块开始，
+                // 避免覆盖下一块尚未读取的源字节，效果等同于先取完整快照。
+                val width = source.bytesPerElement
+                val backward = source.buffer === target.buffer &&
+                    target.byteOffset + start * width > source.byteOffset
+                val blockSize = SET_BLOCK_BYTES / width
+                var remaining = sourceLength
+                while (remaining > 0) {
+                    interpreter.checkExecution()
+                    val count = minOf(remaining, blockSize)
+                    val from = if (backward) remaining - count else sourceLength - remaining
+                    target.copyElementsFrom(source, count, sourceStart = from, targetStart = start + from)
+                    remaining -= count
+                }
                 return
             }
             if (source.buffer === target.buffer) {
