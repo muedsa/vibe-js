@@ -385,4 +385,37 @@ class PackedArrayRegressionTest {
         assertFalse(a.hasElement(65))
         assertFalse(a.hasElement(67))
     }
+
+    @Test
+    fun `逆序填满预设长度的数组时逐步收回远端元素`() = runTest {
+        val a = script(
+            """
+            const a = new Array(4096);
+            for (let i = 4095; i >= 0; i--) {
+              a[i] = i;
+            }
+            a;
+            """.trimIndent(),
+        ) as JSArray
+        assertEquals(4096, a.packedSlotCount)
+        assertEquals((0L..4095L).toList(), a.elementIndices())
+        a.presentValues().forEachIndexed { i, value ->
+            assertEquals(i.toDouble(), assertIs<JSNumber>(value).value)
+        }
+    }
+
+    @Test
+    fun `尾部变密时限制每次写入迁移的槽位数且不改动空洞`() = runTest {
+        val a = JSArray()
+        a.setLength(2048L)
+        for (i in 2047 downTo 1536) {
+            val before = a.packedSlotCount
+            assertTrue(a.setElement(i, JSUndefined))
+            assertTrue(a.packedSlotCount - before in 0..64)
+        }
+        assertEquals(2048, a.packedSlotCount)
+        assertEquals((1536L..2047L).toList(), a.elementIndices())
+        assertFalse(a.hasElement(1535))
+        assertTrue(a.hasElement(1536))
+    }
 }

@@ -28,6 +28,9 @@ open class JSArray(
 
         /** 限制一次写入所补的空洞和查表次数，保留小跨度乱序写入的连续存储。 */
         private const val MAX_PACKED_GAP = 64
+
+        /** 尾部平均每八个位置至少有一个元素时，开始随写入逐步收回稀疏表。 */
+        private const val DENSE_TAIL_RATIO = 8
     }
 
     /** 数组索引语义由 packed/稀疏表维护，不能使用普通对象的自有属性读取缓存。 */
@@ -37,7 +40,7 @@ open class JSArray(
      * 前缀存在时，表中只保存前缀范围以外、与前缀标志一致的数据元素。
      * 因此枚举可以先遍历前缀再排序表中的索引，收缩长度则按相反顺序处理。
      */
-    private val indexedProperties = LinkedHashMap<Long, PropertyDescriptor>()
+    private var indexedProperties = LinkedHashMap<Long, PropertyDescriptor>()
 
     /**
      * 密集元素存储；null 表示空洞，非 null 表示默认可写/可枚举/可配置的数据属性。
@@ -131,24 +134,10 @@ open class JSArray(
      */
     fun setElement(index: Long, value: JSValue): Boolean {
         if (index < 0 || index > MAX_INDEX) return false
-        val packed = packedElements
-        if (packed != null && canUsePacked(index)) {
-            val cursor = index.toInt()
-            val existing = if (cursor < packed.size) packed[cursor] else null
-            if (existing != null) {
-                if (frozen) return false
-                packed[cursor] = value
-                return true
-            }
-            if (!isExtensible()) return false
-            if (index >= arrayLength) {
-                if (!lengthWritable) return false
-                arrayLength = index + 1
-            }
-            writePacked(packed, cursor, value)
-            return true
-        }
-        return setElementSparse(index, value)
+        trySetOwnDataElement(index, value)?.let { return it }
+        // 同步入口不能覆盖访问器，解释器仍由通用 [[Set]] 调用 setter。
+        if (sparseDescriptor(index) != null) return false
+        return createDefaultElement(index, value)
     }
 
     /** [setElement] 的 Int 重载。 */
@@ -196,21 +185,44 @@ open class JSArray(
     private fun sparseDescriptor(index: Long): PropertyDescriptor? =
         if (indexedProperties.isEmpty()) null else indexedProperties[index]
 
-    private fun canUsePacked(index: Long): Boolean {
-        val size = packedSlotCount
-        if (index < size.toLong()) return true
-        // 已有远端属性仍走原位更新，避免把不可扩展数组的合法修改当作新建。
-        return index < MAX_PACKED_SIZE && index - size <= MAX_PACKED_GAP && sparseDescriptor(index) == null
+    /** 仅用于不存在的默认数据属性。已有元素的可写性在各自的更新路径判断。 */
+    private fun createDefaultElement(index: Long, value: JSValue): Boolean {
+        if (!isExtensible()) return false
+        if (index >= arrayLength) {
+            if (!lengthWritable) return false
+            arrayLength = index + 1
+        }
+        val packed = packedElements
+        if (packed == null || index >= MAX_PACKED_SIZE) {
+            indexedProperties[index] = PropertyDescriptor.data(value)
+            return true
+        }
+        val cursor = index.toInt()
+        val limit = packed.size + MAX_PACKED_GAP
+        if (cursor > limit) {
+            indexedProperties[index] = PropertyDescriptor.data(value)
+        } else {
+            extendPrefix(packed, cursor)
+            if (packed.size == cursor) packed.add(value) else packed[cursor] = value
+        }
+        // 逆序或乱序填满时也能恢复连续存储。与本次补洞共用同一上限，
+        // 不因一次写入触发整表扫描。超出连续容量的尾部保持稀疏。
+        if (indexedProperties.isNotEmpty() && arrayLength <= MAX_PACKED_SIZE &&
+            arrayLength - packed.size <= indexedProperties.size.toLong() * DENSE_TAIL_RATIO
+        ) {
+            extendPrefix(packed, minOf(limit, arrayLength.toInt()))
+        }
+        return true
     }
 
-    private fun writePacked(packed: MutableList<JSValue?>, index: Int, value: JSValue?) {
-        // 一次最多跨过 MAX_PACKED_GAP 个位置。前缀追上远端元素时迁回原值，
-        // 包括显式的 undefined，避免被新补的空洞遮住或重复枚举。
-        while (packed.size < index) {
+    /** 前缀跨过远端元素时迁回原值，显式的 undefined 与空洞仍然不同。 */
+    private fun extendPrefix(packed: MutableList<JSValue?>, end: Int) {
+        while (packed.size < end) {
             val prior = if (indexedProperties.isEmpty()) null else indexedProperties.remove(packed.size.toLong())
             packed.add(prior?.value)
+            // 清空后放弃已扩容的表，避免填满的数组仍保留两份存储空间。
+            if (prior != null && indexedProperties.isEmpty()) indexedProperties = LinkedHashMap()
         }
-        if (packed.size == index) packed.add(value) else packed[index] = value
     }
 
     /**
@@ -230,22 +242,6 @@ open class JSArray(
             )
         }
         packedElements = null
-    }
-
-    private fun setElementSparse(index: Long, value: JSValue): Boolean {
-        val existing = indexedProperties[index]
-        if (existing != null) {
-            if (existing.isAccessor || !existing.writable) return false
-            existing.value = value
-            return true
-        }
-        if (!isExtensible()) return false
-        if (index >= arrayLength) {
-            if (!lengthWritable) return false
-            arrayLength = index + 1
-        }
-        indexedProperties[index] = PropertyDescriptor.data(value)
-        return true
     }
 
     /** 删除索引属性（不考虑可配置性），用于方法内部搬移元素。 */
@@ -419,14 +415,8 @@ open class JSArray(
                 ensureSparse()
             } else if (!isPackedDefaultCreate(descriptor)) {
                 ensureSparse()
-            } else if (canUsePacked(index)) {
-                if (!isExtensible()) return false
-                if (index >= oldLength) {
-                    if (!lengthWritable) return false
-                    arrayLength = index + 1
-                }
-                writePacked(packed, cursor, descriptor.value)
-                return true
+            } else if (sparseDescriptor(index) == null) {
+                return createDefaultElement(index, descriptor.value ?: JSUndefined)
             }
         }
         if (!defineIndexPropertySparse(index, descriptor)) return false
