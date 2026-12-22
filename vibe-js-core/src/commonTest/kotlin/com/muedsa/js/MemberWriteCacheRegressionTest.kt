@@ -2,8 +2,10 @@ package com.muedsa.js
 
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
+import com.muedsa.js.runtime.value.JSObject
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSValue
+import com.muedsa.js.runtime.value.PropertyKey
 import kotlinx.coroutines.test.runTest
 import org.intellij.lang.annotations.Language
 import kotlin.test.Test
@@ -23,6 +25,26 @@ class MemberWriteCacheRegressionTest {
     private fun text(value: JSValue): String = when (value) {
         is JSString -> value.value
         else -> value.toPrimitiveString()
+    }
+
+    @Test
+    fun `宿主对象返回描述符副本时写入仍更新接收者`() = runTest {
+        val engine = Engine()
+        try {
+            val target = object : JSObject() {
+                override fun getOwnProperty(key: PropertyKey) = super.getOwnProperty(key)?.copy()
+            }
+            target.defineDataProperty(PropertyKey.Str("value"), JSNumber.of(1.0))
+            engine.globalObject.defineDataProperty(PropertyKey.Str("target"), target)
+            @Language("JavaScript")
+            val source = """
+                target.value = 42;
+                target.value;
+            """.trimIndent()
+            assertEquals(42.0, (engine.run(source) as JSNumber).value)
+        } finally {
+            engine.close()
+        }
     }
 
     @Test
