@@ -35,6 +35,20 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 求和与数组读取在两轮共 18 组配对中均更快，复测的配对耗时分别下降 40.89% 和 32.52%。首轮即创建闭包时继续逐轮复制，未观察到稳定的耗时变化。
 
+### ArrayBuffer 存储与转移
+
+**2026-12-22 · `7a70c68` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+采用[存储与转移对照](performance/2026-12-22-arraybuffer.md)中加长预热后的候选版本数据。每个场景在 6 个独立进程中各预热 10 批、采样 12 批。耗时与分配按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 初始 64 KiB，上限 1 MiB | 0.1241 | 0.1516 | 79.71 | 0.00185 | 0.0627 |
+| 256 KiB 等长转移 | 0.1742 | 0.2369 | 273.71 | 0.00219 | 0.1175 |
+| 32 KiB 逐步扩至 256 KiB | 0.2332 | 0.2631 | 317.56 | 0.00231 | 0.1364 |
+
+三个场景在两轮共 12 组配对中均更快。复测时，按需分配和等长转移的累计分配分别下降 92.33% 和 48.71%，逐步扩容增加 12.93%。三个场景的 GC 总次数均下降，但等长转移和逐步扩容的阻塞 GC 次数均上升。
+
 ### TypedArray 复制
 
 **2026-12-21 · `6af1734` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -76,6 +90,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，只有这组受 `--iterations` 影响 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
+| [`buffers`](../vibe-js-core/src/jvmBenchmark/kotlin/ArrayBufferBenchmark.kt) | 初始 64 KiB、上限 1 MiB，256 KiB 等长转移，32 KiB 逐步扩至 256 KiB | 2,560、768、768 | 复用 AST，每次新建缓冲区与视图，计入读写、转移或扩容 |
 | [`typedarray`](../vibe-js-core/src/jvmBenchmark/kotlin/TypedArraySetBenchmark.kt) | `Uint8Array.set` 独立缓冲区 64 B、256 KiB，同一缓冲区向右重叠 64 KiB | 512、384、512 | 复用视图和 AST，每次写入源和目标的尾字节、执行复制、读取目标尾字节 |
 | [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 `await Promise.resolve(i)`、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
 | [`resolve`](../vibe-js-core/src/jvmBenchmark/kotlin/PromiseResolveBenchmark.kt) | 包装原始值、原样返回已有 Promise、直接 `await i`，每项各 100 次 | 32、32、16 | 复用 AST，已有 Promise 在计时前创建，循环内逐次核对对象身份 |
@@ -155,6 +170,15 @@ $target = Read-Host '输入已信任的 SSH 目标 user@host'
 python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites loops --warmup 10 --samples 12 --cycles 2
 ```
 
+复测[ArrayBuffer 存储与转移](performance/2026-12-22-arraybuffer.md)时，使用 `19853f5` 的场景清单。以下命令复现加长预热的 6 组对照。将参数改为 `--warmup 4 --samples 8` 即为首轮有效测量。两轮都从 6 组 A/A 开始。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 7366a17 7a70c68 --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites buffers --warmup 10 --samples 12 --cycles 1
+```
+
 [运行脚本](../tools/android_benchmark/run.py)严格校验主机密钥。未配置受信任主机时，可以用 `--fingerprint` 传入已在手机端独立核实的 ED25519 主机指纹，或用 `--known-hosts` 指定受信任文件。登录可用 `--identity` 指定专用密钥，或加 `--password-auth` 由 OpenSSH 交互式询问密码。通过 `--port` 选择 SSH 端口。不要把设备地址、账号、密钥、指纹或密码写进仓库。
 
 1. 手机在 Termux 私有临时目录核对 DEX 和运行计划的 SHA-256。独立进程使用 `-Xms16m -Xmx192m -Xusejit:true`。每个进程只初始化一个基准组。`--warmup` 和 `--samples` 分别指定每个场景的预热批数和正式批数。
@@ -195,6 +219,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-22](performance/2026-12-22-arraybuffer.md) | 小米 9 SE，ARM64 ART | ArrayBuffer 按需分配、等长转移与逐步扩容，记录底层存储变化和阻塞 GC |
 | [2026-12-22](performance/2026-12-22-for-let.md) | 小米 9 SE，ARM64 ART | 普通 `for (let …)` 复用循环环境，比较求和、数组读取与首轮闭包捕获 |
 | [2026-12-21](performance/2026-12-21-typedarray-set.md) | 小米 9 SE，ARM64 ART | 同类型 `TypedArray.set` 分块复制，对比短复制、大块复制与向右重叠复制 |
 | [2026-12-19](performance/2026-12-19-promise-then.md) | 小米 9 SE，ARM64 ART | `Promise.prototype.then` 减少临时分配，复核 Promise 链、独立微任务与 async/await |
