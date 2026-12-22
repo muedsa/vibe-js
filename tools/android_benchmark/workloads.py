@@ -47,8 +47,10 @@ def cases(n):
         "bufferGrow": Case("buffers", "ArrayBuffer 32 KiB 逐步增至 256 KiB", 768, 262144 + 42),
         # 先测连续写入，避免对照场景受大空洞分配和随后的 GC 影响。
         "denseAppend": Case("sparse", "数组连续写入 1024 项", 16, 1024 + 1023),
+        "denseReverse": Case("sparse", "数组逆序填满 1024 项", 16, 1024 + 1023),
         "sparseWrite": Case("sparse", "空数组写入索引 32767", 256, 32768 + 42),
-        "sparseAfterDense": Case("sparse", "2048 项后写入索引 1000001", 96, 1_000_002 + 42),
+        # 前缀场景 96 次调用时曾遇到分配计数未递增，加倍以延长计数窗口。
+        "sparseAfterDense": Case("sparse", "2048 项后写入索引 1000001", 192, 1_000_002 + 42),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),

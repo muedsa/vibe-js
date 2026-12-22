@@ -80,7 +80,8 @@ class ScheduleTest(unittest.TestCase):
         spec = manifest(2)
         spec["iterations"] = 10000
         plan = list(schedule(spec, 1, ["sparse"]))
-        self.assertEqual(plan[0], "aa 1 0 1 sparse denseAppend:16:2047 sparseWrite:256:32810 sparseAfterDense:96:1000044")
+        self.assertEqual(plan[0], "aa 1 0 1 sparse denseAppend:16:2047 denseReverse:16:2047 "
+                                  "sparseWrite:256:32810 sparseAfterDense:192:1000044")
         self.assertEqual(plan, list(schedule(manifest(2), 1, ["sparse"])))
         del spec["harnesses"]["sparse"]
         with self.assertRaisesRegex(ValueError, "缺少"):

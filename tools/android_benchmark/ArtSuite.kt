@@ -87,6 +87,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             }
             is SparseArrayBenchmark -> when (name) {
                 "denseAppend" -> record { bench.denseAppend() }
+                "denseReverse" -> record { bench.denseReverse() }
                 "sparseWrite" -> record { bench.sparseWrite() }
                 "sparseAfterDense" -> record { bench.sparseAfterDense() }
                 else -> error(name)

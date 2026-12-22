@@ -17,7 +17,7 @@ import kotlinx.benchmark.Warmup
 import kotlinx.coroutines.runBlocking
 import org.intellij.lang.annotations.Language
 
-/** 分别观察连续写入、跨空洞写入和已有密集前缀后写入超大索引。每次调用新建数组。 */
+/** 分别观察正向和逆向密集写入、跨空洞写入和已有前缀后写入超大索引。每次调用新建数组。 */
 @State(Scope.Benchmark)
 @Warmup(iterations = 2, time = 300, timeUnit = BenchmarkTimeUnit.MILLISECONDS)
 @Measurement(iterations = 3, time = 300, timeUnit = BenchmarkTimeUnit.MILLISECONDS)
@@ -26,6 +26,7 @@ import org.intellij.lang.annotations.Language
 open class SparseArrayBenchmark {
     private lateinit var engine: Engine
     private lateinit var dense: Program
+    private lateinit var reverse: Program
     private lateinit var distant: Program
     private lateinit var mixed: Program
 
@@ -38,6 +39,17 @@ open class SparseArrayBenchmark {
             (function () {
               const a = [];
               for (let i = 0; i < 1024; i++) {
+                a[i] = i;
+              }
+              return a.length + a[0] + a[1023];
+            })();
+            """.trimIndent(),
+        )
+        reverse = prepare(
+            """
+            (function () {
+              const a = new Array(1024);
+              for (let i = 1023; i >= 0; i--) {
                 a[i] = i;
               }
               return a.length + a[0] + a[1023];
@@ -80,6 +92,9 @@ open class SparseArrayBenchmark {
 
     @Benchmark
     fun denseAppend(): Double = run(dense)
+
+    @Benchmark
+    fun denseReverse(): Double = run(reverse)
 
     @Benchmark
     fun sparseWrite(): Double = run(distant)
