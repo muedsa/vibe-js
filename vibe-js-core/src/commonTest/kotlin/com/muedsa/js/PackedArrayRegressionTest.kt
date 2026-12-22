@@ -11,6 +11,7 @@ import org.intellij.lang.annotations.Language
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -326,5 +327,62 @@ class PackedArrayRegressionTest {
         assertEquals(8193L, a.lengthLong)
         assertTrue(a.elementIndices().isEmpty())
         assertTrue(a.presentValues().isEmpty())
+    }
+
+    @Test
+    fun `空数组在百万边界只写一个元素时不补齐连续槽位`() = runTest {
+        val a = script(
+            """
+            const a = [];
+            a[999999] = 42;
+            a;
+            """.trimIndent(),
+        ) as JSArray
+        assertEquals(0, a.packedSlotCount)
+        assertEquals(1_000_000L, a.lengthLong)
+        assertEquals(listOf(999_999L), a.elementIndices())
+        assertEquals(42.0, assertIs<JSNumber>(a.getElement(999_999)).value)
+    }
+
+    @Test
+    fun `百万边界两侧的写入保留连续前缀且收缩后可继续追加`() = runTest {
+        val a = script(
+            """
+            const a = [1, 2, 3];
+            a[1000000] = 4;
+            a[1000001] = 5;
+            a[3] = 6;
+            a;
+            """.trimIndent(),
+        ) as JSArray
+        assertEquals(4, a.packedSlotCount)
+        assertEquals(listOf(0L, 1L, 2L, 3L, 1_000_000L, 1_000_001L), a.elementIndices())
+        assertTrue(a.defineLength(1_000_001L, writable = true))
+        assertEquals(4.0, assertIs<JSNumber>(a.getElement(1_000_000)).value)
+        assertFalse(a.hasElement(1_000_001))
+        assertTrue(a.defineLength(2L, writable = true))
+        assertTrue(a.setElement(2, JSUndefined))
+        assertEquals(3, a.packedSlotCount)
+        assertEquals(listOf(0L, 1L, 2L), a.elementIndices())
+    }
+
+    @Test
+    fun `小空洞合并远端索引时迁回显式 undefined 和其他值`() = runTest {
+        val a = JSArray()
+        val four = JSNumber(4.0)
+        val seven = JSNumber(7.0)
+        val eight = JSNumber(8.0)
+        assertTrue(a.setElement(65, JSUndefined))
+        assertTrue(a.setElement(67, seven))
+        assertEquals(0, a.packedSlotCount)
+        assertTrue(a.setElement(64, four))
+        assertEquals(65, a.packedSlotCount)
+        assertTrue(a.setElement(68, eight))
+        assertEquals(69, a.packedSlotCount)
+        assertEquals(listOf(64L, 65L, 67L, 68L), a.elementIndices())
+        assertEquals(listOf(four, JSUndefined, seven, eight), a.presentValues())
+        assertTrue(a.defineLength(65L, writable = true))
+        assertFalse(a.hasElement(65))
+        assertFalse(a.hasElement(67))
     }
 }
