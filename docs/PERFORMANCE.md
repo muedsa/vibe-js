@@ -21,6 +21,24 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 [ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 复用预解析的 AST。计时包含调用基准方法和脚本执行，不含 SSH 传输、进程启动、引擎初始化、词法和语法分析。
 
+保留上表作为原始计算基线。2026-12-22 的[同负载复测](performance/2026-12-22-identifier-cache.md#各场景的绝对值)比较了 `cc02da4` 和 `4d43c80`。局部算术和两组位运算少分配 2.55% 至 6.44%，频繁调用函数多分配 0.46%。各项配对耗时变化均在同轮 A/A 最大波动内。
+
+### 标识符与闭包
+
+**2026-12-22 · `4d43c80` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+数据取自[标识符缓存与闭包查找对照](performance/2026-12-22-identifier-cache.md)。`identifiers` 每个进程预热 20 批、采样 12 批，每批执行一次 20,000 轮循环。`closures` 独立复测预热 30 批、采样 16 批，每批调用 32 次。每场景取候选版 6 个对照进程，耗时和分配按批折算到每次调用，GC 按调用取平均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 局部变量读取 | 67.2439 | 73.4109 | 18.76562 | 0.76389 | 11.1667 |
+| 局部变量自增 | 35.1205 | 48.1367 | 11.71875 | 0.50000 | 7.5972 |
+| 局部变量复合赋值 | 45.8658 | 56.2062 | 12.35156 | 0.50000 | 7.6389 |
+| 全局变量自增 | 38.7556 | 44.9077 | 12.32812 | 0.48611 | 6.9722 |
+| 闭包变量查找 | 3.4868 | 3.7265 | 0.78662 | 0.03092 | 0.4274 |
+
+单独检查对象存活时，五组局部变量场景中仍可达的 1 MiB 缓冲区从 40 个降到 0 个。两轮闭包对照中，最终版比原版少分配约 5.54%，但 12 组配对有 8 组略慢。闭包 P95 描述批均值，不能与 `objects` 组每批 4 次的结果直接比较。
+
 ### 普通 `for (let …)` 循环
 
 **2026-12-22 · `3780a28` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -103,7 +121,9 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 | 基准组 | 按顺序执行的场景 | 每批调用数 | 计时边界 |
 |---|---|---|---|
-| `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，只有这组受 `--iterations` 影响 |
+| `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，循环次数由 `--iterations` 指定 |
+| [`identifiers`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部变量读取、自增、复合赋值、全局变量自增 | 各 1 | 与 `compute` 共用源码和 `--iterations`，独立启动进程 |
+| [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
 | [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
 | [`buffers`](../vibe-js-core/src/jvmBenchmark/kotlin/ArrayBufferBenchmark.kt) | 初始 64 KiB、上限 1 MiB，256 KiB 等长转移，32 KiB 逐步扩至 256 KiB | 2,560、768、768 | 复用 AST，每次新建缓冲区与视图，计入读写、转移或扩容 |
@@ -167,6 +187,19 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[标识符缓存与闭包查找](performance/2026-12-22-identifier-cache.md#复现与核对)时，`identifiers` 从 `39a2839` 起可用，`closures` 从 `416d3c0` 起可用。以下命令在当前工具下分别构建两版和三版对照。要核对历史测试包摘要，按记录使用对应版本的工具。
+
+```powershell
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/build_dex.py cc02da4 4d43c80 --iterations 20000
+$pair = Read-Host '输入两版构建目录'
+python -B tools/android_benchmark/run.py $pair $target --cpu 7 --suites identifiers --warmup 20 --samples 12 --cycles 1
+python -B tools/android_benchmark/run.py $pair $target --cpu 7 --suites compute --warmup 8 --samples 9 --cycles 1
+python -B tools/android_benchmark/build_dex.py cc02da4 9475bd2 4d43c80 --iterations 20000
+$trio = Read-Host '输入三版构建目录'
+python -B tools/android_benchmark/run.py $trio $target --cpu 7 --suites closures --warmup 30 --samples 16 --cycles 1
+```
 
 复测[同类型 TypedArray 复制](performance/2026-12-21-typedarray-set.md)时，在包含 `46dcd0f` 场景清单的工作区运行以下命令。旧版逐字节复制耗时较长，沿用异步组的 40 批预热可能触发单进程 120 秒超时。
 
@@ -244,6 +277,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-22](performance/2026-12-22-identifier-cache.md) | 小米 9 SE，ARM64 ART | 标识符缓存解除局部环境引用，核对对象存活、计算分配与三版闭包查找耗时 |
 | [2026-12-22](performance/2026-12-22-sparse-array.md) | 小米 9 SE，ARM64 ART | 数组连续前缀与稀疏索引共存，核对远端写入收益、逆序填充代价与底层槽位 |
 | [2026-12-22](performance/2026-12-22-arraybuffer.md) | 小米 9 SE，ARM64 ART | ArrayBuffer 按需分配、等长转移与逐步扩容，记录底层存储变化和阻塞 GC |
 | [2026-12-22](performance/2026-12-22-for-let.md) | 小米 9 SE，ARM64 ART | 普通 `for (let …)` 复用循环环境，比较求和、数组读取与首轮闭包捕获 |
