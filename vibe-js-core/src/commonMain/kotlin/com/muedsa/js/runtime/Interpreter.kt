@@ -92,6 +92,7 @@ import com.muedsa.js.runtime.module.ModuleLinkErrorKind
 import com.muedsa.js.runtime.module.ModuleLinkException
 import com.muedsa.js.runtime.module.internal.JSDeferredModuleNamespace
 import com.muedsa.js.runtime.module.internal.JSModuleNamespace
+import com.muedsa.js.runtime.module.internal.ModuleEnvironment
 import com.muedsa.js.runtime.module.internal.ModuleRecord
 import com.muedsa.js.runtime.module.internal.ModuleRuntime
 import com.muedsa.js.runtime.regex.JsRegex
@@ -6644,17 +6645,9 @@ class Interpreter(
         return when (val target = expression.target) {
             is Identifier -> {
                 // 先解析 Reference 的基环境，避免 RHS/访问器删除绑定后写错位置。
-                val cached = cachedBinding(target)
-                val global = if (cached == null) cachedGlobalWrite(target) else null
-                val owner = if (cached == null && global == null) {
-                    findBindingOwner(target.name)
-                } else {
-                    null
-                }
-                when {
-                    owner is DeclarativeEnvironment -> cacheBinding(target, owner)
-                    owner is ObjectEnvironment -> cacheGlobalWrite(target, owner)
-                }
+                val global = if (target.globalWriteCache != null) cachedGlobalWrite(target) else null
+                val binding = if (global == null) resolveStableBinding(target) else null
+                val owner = if (binding == null && global == null) resolveWriteOwner(target) else null
                 when {
                     operator == "=" -> {
                         // 括号包裹的标识符目标不是语法上的 IdentifierRef，不推断函数名
@@ -6663,33 +6656,33 @@ class Interpreter(
                         } else {
                             evaluateNamed(expression.value, target.name)
                         }
-                        if (!writeCachedIdentifierTarget(target, value, cached, global)) {
-                            writeIdentifierFallback(target, value, cached, global, owner)
+                        if (!writeCachedIdentifierTarget(target, value, binding, global)) {
+                            writeIdentifierFallback(target, value, global, owner)
                         }
                         value
                     }
 
                     isLogicalAssignment(operator) -> {
-                        val current = readCachedIdentifierTarget(target, cached, global)
+                        val current = readCachedIdentifierTarget(target, binding, global)
                             ?: readIdentifierReference(owner, target.name)
                         if (!shouldAssignLogical(operator, current)) {
                             current
                         } else {
                             val value = evaluateNamed(expression.value, target.name)
-                            if (!writeCachedIdentifierTarget(target, value, cached, global)) {
-                                writeIdentifierFallback(target, value, cached, global, owner)
+                            if (!writeCachedIdentifierTarget(target, value, binding, global)) {
+                                writeIdentifierFallback(target, value, global, owner)
                             }
                             value
                         }
                     }
 
                     else -> {
-                        val current = readCachedIdentifierTarget(target, cached, global)
+                        val current = readCachedIdentifierTarget(target, binding, global)
                             ?: readIdentifierReference(owner, target.name)
                         val right = evaluate(expression.value)
                         val result = applyBinary(operator.dropLast(1), current, right)
-                        if (!writeCachedIdentifierTarget(target, result, cached, global)) {
-                            writeIdentifierFallback(target, result, cached, global, owner)
+                        if (!writeCachedIdentifierTarget(target, result, binding, global)) {
+                            writeIdentifierFallback(target, result, global, owner)
                         }
                         result
                     }
@@ -7707,23 +7700,15 @@ class Interpreter(
         val delta = if (expression.operator == "++") 1.0 else -1.0
         return when (val target = expression.target) {
             is Identifier -> {
-                val cached = cachedBinding(target)
-                val global = if (cached == null) cachedGlobalWrite(target) else null
-                val owner = if (cached == null && global == null) {
-                    findBindingOwner(target.name)
-                } else {
-                    null
-                }
-                when {
-                    owner is DeclarativeEnvironment -> cacheBinding(target, owner)
-                    owner is ObjectEnvironment -> cacheGlobalWrite(target, owner)
-                }
-                val oldValue = readCachedIdentifierTarget(target, cached, global)
+                val global = if (target.globalWriteCache != null) cachedGlobalWrite(target) else null
+                val binding = if (global == null) resolveStableBinding(target) else null
+                val owner = if (binding == null && global == null) resolveWriteOwner(target) else null
+                val oldValue = readCachedIdentifierTarget(target, binding, global)
                     ?: readIdentifierReference(owner, target.name)
                 val numericOldValue = conversions.toNumeric(oldValue)
                 val newValue = computeUpdate(numericOldValue, delta)
-                if (!writeCachedIdentifierTarget(target, newValue, cached, global)) {
-                    writeIdentifierFallback(target, newValue, cached, global, owner)
+                if (!writeCachedIdentifierTarget(target, newValue, binding, global)) {
+                    writeIdentifierFallback(target, newValue, global, owner)
                 }
                 if (expression.prefix) newValue else numericOldValue
             }
@@ -8236,34 +8221,12 @@ class Interpreter(
         return true
     }
 
-    /**
-     * 读取表达式中的标识符；命中槽位缓存时绕过环境 Map 查找。
-     *
-     * 缓存只记录声明式环境深度与槽位名，命中后仍校验槽位名；遇到 with/global
-     * 对象环境或槽位失效时回退到通用 getBinding。
-     */
     private suspend fun readIdentifierValue(expression: Identifier): JSValue =
         readIdentifierImmediate(expression) ?: readIdentifierFallback(expression)
 
     /** null 表示需要通过环境的内部方法解析，JS 的 undefined 和 null 都是实际命中值。 */
     private fun readIdentifierImmediate(expression: Identifier): JSValue? {
         val lexical = currentFrame.lexicalEnv
-        val cachedLexical = expression.cachedLexicalEnv
-        if (cachedLexical === lexical && lexical is DeclarativeEnvironment &&
-            expression.cachedLexicalVersion == lexical.version
-        ) {
-            val owner = expression.cachedOwnerEnv as? DeclarativeEnvironment
-            val binding = expression.cachedBinding as? Binding
-            if (owner != null && binding != null &&
-                expression.cachedOwnerVersion == owner.version
-            ) {
-                if (!binding.initialized) {
-                    throw referenceError("Cannot access '${expression.name}' before initialization")
-                }
-                return binding.value
-            }
-        }
-
         // 全局脚本环境：全局 var/function/内建直接命中全局对象自有数据属性。
         if (lexical === context.globalEnvironment && lexical is DeclarativeEnvironment) {
             val cache = expression.globalReadCache as? GlobalReadCache
@@ -8276,52 +8239,9 @@ class Interpreter(
             }
         }
 
-        if (expression.slotDepth >= 0 && expression.slotIndex >= 0) {
-            var current: Environment? = lexical
-            var depth = 0
-            while (depth < expression.slotDepth && current != null) {
-                current = current.parent
-                depth++
-            }
-            if (current is DeclarativeEnvironment) {
-                val binding = current.bindingAtSlot(expression.slotIndex, expression.name)
-                if (binding != null) {
-                    if (!binding.initialized) {
-                        throw referenceError("Cannot access '${expression.name}' before initialization")
-                    }
-                    return binding.value
-                }
-            }
-            expression.slotDepth = -1
-            expression.slotIndex = -1
-        }
-
-        var current: Environment? = lexical
-        var depth = 0
-        while (current is DeclarativeEnvironment) {
-            val binding = current.ownBinding(expression.name)
-            if (binding != null) {
-                val slot = current.slotIndex(expression.name)
-                if (slot != null) {
-                    expression.slotDepth = depth
-                    expression.slotIndex = slot
-                    if (lexical is DeclarativeEnvironment) {
-                        expression.cachedLexicalEnv = lexical
-                        expression.cachedLexicalVersion = lexical.version
-                        expression.cachedOwnerEnv = current
-                        expression.cachedOwnerVersion = current.version
-                        expression.cachedBinding = binding
-                    }
-                    if (!binding.initialized) {
-                        throw referenceError("Cannot access '${expression.name}' before initialization")
-                    }
-                    return binding.value
-                }
-                break
-            }
-            current = current.parent
-            depth++
-        }
+        val binding = resolveSlotBinding(expression, lexical)
+        if (binding != null) return readBindingValue(expression, binding)
+        val current = lexical.parent
         if (lexical === context.globalEnvironment &&
             lexical is DeclarativeEnvironment &&
             current is ObjectEnvironment &&
@@ -8349,50 +8269,46 @@ class Interpreter(
         currentFrame.lexicalEnv.getBinding(expression.name)
             ?: throw referenceError("${expression.name} is not defined")
 
-    private class CachedBindingRef(
-        val owner: DeclarativeEnvironment,
-        val binding: Binding,
-        val ownerVersion: Int,
-        val lexicalVersion: Int,
-    )
-
-    private fun cachedBinding(expression: Identifier): CachedBindingRef? {
-        val lexical = currentFrame.lexicalEnv
-        if (expression.cachedLexicalEnv !== lexical || lexical !is DeclarativeEnvironment) return null
-        if (expression.cachedLexicalVersion != lexical.version) return null
-        val owner = expression.cachedOwnerEnv as? DeclarativeEnvironment ?: return null
-        if (expression.cachedOwnerVersion != owner.version) return null
-        val binding = expression.cachedBinding as? Binding ?: return null
-        return CachedBindingRef(owner, binding, owner.version, lexical.version)
-    }
-
-    private fun cacheBinding(expression: Identifier, owner: DeclarativeEnvironment) {
-        val lexical = currentFrame.lexicalEnv as? DeclarativeEnvironment ?: return
-        // 中间存在 with 对象环境时不能缓存：对象属性可能在下一次执行前出现并遮蔽绑定。
+    /**
+     * 深度和槽位仅是提示。逐层检查更近的同名绑定，不能跨过 with 或模块导入；
+     * 直接 eval 可以在两次访问之间新增或删除中间层的绑定。
+     */
+    private fun resolveSlotBinding(expression: Identifier, lexical: Environment): Binding? {
         var current: Environment? = lexical
-        while (current != null && current !== owner) {
-            if (current !is DeclarativeEnvironment) return
+        var depth = 0
+        while (current is DeclarativeEnvironment) {
+            if (depth == expression.slotDepth) {
+                val binding = current.bindingAtSlot(expression.slotIndex, expression.name)
+                if (binding != null) return binding
+            }
+            val slot = current.slotIndex(expression.name)
+            if (slot != null) {
+                val binding = current.bindingAtSlot(slot, expression.name)
+                if (binding != null) {
+                    expression.slotDepth = depth
+                    expression.slotIndex = slot
+                    return binding
+                }
+            }
+            // import 不占用本地槽位，必须交给模块环境的实时绑定逻辑。
+            if (current is ModuleEnvironment) return null
             current = current.parent
+            depth++
         }
-        if (current !== owner) return
-        val binding = owner.ownBinding(expression.name) ?: return
-        expression.cachedLexicalEnv = lexical
-        expression.cachedLexicalVersion = lexical.version
-        expression.cachedOwnerEnv = owner
-        expression.cachedOwnerVersion = owner.version
-        expression.cachedBinding = binding
+        return null
     }
 
-    private fun writeCachedBinding(expression: Identifier, reference: CachedBindingRef, value: JSValue): Boolean {
-        val lexical = currentFrame.lexicalEnv as? DeclarativeEnvironment ?: return false
-        if (reference.owner.version != reference.ownerVersion ||
-            lexical.version != reference.lexicalVersion
-        ) {
-            expression.cachedLexicalEnv = null
-            expression.cachedBinding = null
-            return false
-        }
-        val binding = reference.binding
+    /** 只在本次表达式内保存不可删除的绑定。递归、挂起或 RHS 中的 eval 均不改变左侧引用。 */
+    private fun resolveStableBinding(expression: Identifier): Binding? =
+        resolveSlotBinding(expression, currentFrame.lexicalEnv)?.takeUnless { it.deletable }
+
+    private suspend fun resolveWriteOwner(expression: Identifier): Environment? {
+        val owner = findBindingOwner(expression.name)
+        if (owner is ObjectEnvironment) cacheGlobalWrite(expression, owner)
+        return owner
+    }
+
+    private fun writeBindingValue(expression: Identifier, binding: Binding, value: JSValue): Boolean {
         if (!binding.initialized) {
             throw referenceError("Cannot access '${expression.name}' before initialization")
         }
@@ -8406,12 +8322,11 @@ class Interpreter(
         return true
     }
 
-    /** 在已校验的声明式绑定上读取旧值；命中缓存时不需要再走环境链。 */
-    private fun readCachedBinding(expression: Identifier, reference: CachedBindingRef): JSValue {
-        if (!reference.binding.initialized) {
+    private fun readBindingValue(expression: Identifier, binding: Binding): JSValue {
+        if (!binding.initialized) {
             throw referenceError("Cannot access '${expression.name}' before initialization")
         }
-        return reference.binding.value
+        return binding.value
     }
 
     /**
@@ -8478,10 +8393,10 @@ class Interpreter(
 
     private fun readCachedIdentifierTarget(
         expression: Identifier,
-        cached: CachedBindingRef?,
+        binding: Binding?,
         global: GlobalWriteCache?,
     ): JSValue? = when {
-        cached != null -> readCachedBinding(expression, cached)
+        binding != null -> readBindingValue(expression, binding)
         global != null -> global.descriptor.value ?: JSUndefined
         else -> null
     }
@@ -8490,10 +8405,10 @@ class Interpreter(
     private fun writeCachedIdentifierTarget(
         expression: Identifier,
         value: JSValue,
-        cached: CachedBindingRef?,
+        binding: Binding?,
         global: GlobalWriteCache?,
     ): Boolean = when {
-        cached != null -> writeCachedBinding(expression, cached, value)
+        binding != null -> writeBindingValue(expression, binding, value)
         global != null -> writeCachedGlobal(expression, global, value)
         else -> false
     }
@@ -8501,17 +8416,12 @@ class Interpreter(
     private suspend fun writeIdentifierFallback(
         expression: Identifier,
         value: JSValue,
-        cached: CachedBindingRef?,
         global: GlobalWriteCache?,
         owner: Environment?,
     ) {
-        // 缓存失效时按原路径重新解析；RHS 期间可能删除/重建了绑定。
-        val fallbackOwner = if (cached != null || global != null) {
-            findBindingOwner(expression.name)
-        } else {
-            owner
-        }
-        writeIdentifierReference(fallbackOwner, expression.name, value)
+        // RHS 可能删除属性或改变描述符。即使缓存失效，左侧的基环境仍是原来的全局对象环境。
+        val base = if (global != null) context.globalEnvironment.parent else owner
+        writeIdentifierReference(base, expression.name, value)
     }
 
     /** 读取标识符 Reference；不存在时抛 ReferenceError。 */
@@ -8561,9 +8471,13 @@ class Interpreter(
                 )
             }
 
-            else -> {
-                if (!owner.setBinding(name, value, currentFrame.strict)) {
-                    assignIdentifier(name, value)
+            is DeclarativeEnvironment -> {
+                // SetMutableBinding：RHS 删除了可删除的 eval 绑定时不得写穿到父环境。
+                if (!owner.hasOwnBinding(name)) {
+                    if (currentFrame.strict) throw referenceError("$name is not defined")
+                    owner.createDeletableVarBinding(name, value)
+                } else {
+                    owner.setBinding(name, value, currentFrame.strict)
                 }
             }
         }

@@ -11,17 +11,11 @@ class Identifier(
     /**
      * 解释器解析缓存：相对当前词法环境的父级层数与声明式环境槽位。
      *
-     * -1 表示尚未解析或已失效；每次命中都会校验槽位名，删除/重建绑定后会回退重解析。
+     * 仅保存数字提示，避免长寿命的函数体或预解析程序留住某次调用的整个环境。
+     * -1 表示尚未解析；每次都从本次调用的环境取绑定，并校验遮蔽和槽位名。
      */
     internal var slotDepth: Int = -1
     internal var slotIndex: Int = -1
-
-    /** 词法环境直接命中缓存；类型由解释器校验，避免 AST 依赖 runtime 类型。 */
-    internal var cachedLexicalEnv: Any? = null
-    internal var cachedOwnerEnv: Any? = null
-    internal var cachedBinding: Any? = null
-    internal var cachedLexicalVersion: Int = -1
-    internal var cachedOwnerVersion: Int = -1
 
     /** 全局对象自有数据属性读取缓存；仅全局脚本环境使用。 */
     internal var globalReadCache: Any? = null

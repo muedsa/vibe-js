@@ -172,8 +172,6 @@ open class DeclarativeEnvironment(
         slotByName = index
     }
 
-    internal fun ownBinding(name: String): Binding? = bindingForName(name)
-
     internal fun slotIndex(name: String): Int? = findSlot(name)
 
     internal fun bindingAtSlot(slot: Int, name: String): Binding? {
