@@ -23,6 +23,22 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 保留上表作为原始计算基线。2026-12-22 的[同负载复测](performance/2026-12-22-identifier-cache.md#各场景的绝对值)比较了 `cc02da4` 和 `4d43c80`。局部算术和两组位运算少分配 2.55% 至 6.44%，频繁调用函数多分配 0.46%。各项配对耗时变化均在同轮 A/A 最大波动内。
 
+同日的[成员缓存改动后复测](performance/2026-12-22-member-cache.md#计算组复测)比较了 `b8c7e4d` 和 `3212ed2`。TypedArray 位运算两轮均少分配 5.22%，首轮的耗时改善没有在加长预热后复现。局部算术的 P95 两轮均偏高。
+
+### 成员读写
+
+**2026-12-22 · `3212ed2` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+数据取自[成员读写与对象存活对照](performance/2026-12-22-member-cache.md)的加长预热复测。每次调用循环 1,000 轮。每个场景取候选版 6 个对照进程，每进程预热 30 批、采样 16 批。耗时和分配按批折算到每次调用，P95 描述批均值，GC 按调用取平均值。
+
+| 场景 | 每批调用数 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 固定对象读取 | 40 | 2.7559 | 3.0461 | 0.72266 | 0.02891 | 0.3896 |
+| 固定对象写入 | 40 | 2.0230 | 2.1875 | 0.54688 | 0.02214 | 0.3133 |
+| 交替对象读写 | 24 | 5.7011 | 6.2986 | 1.47331 | 0.06076 | 0.8707 |
+
+固定写入和交替读写在两轮共 12 组配对中均更快，复测耗时分别下降 13.57% 和 6.01%。固定读取有 8 组偏慢，复测慢 3.98%，在同轮 A/A 波动内。单独检查对象存活时，六种函数成员访问场景各自仍可达的 1 MiB 缓冲区从 8 个降至 0 个，显式闭包仍保留 8 个。
+
 ### 标识符与闭包
 
 **2026-12-22 · `4d43c80` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -123,6 +139,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，循环次数由 `--iterations` 指定 |
 | [`identifiers`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部变量读取、自增、复合赋值、全局变量自增 | 各 1 | 与 `compute` 共用源码和 `--iterations`，独立启动进程 |
+| [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
 | [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
@@ -187,6 +204,16 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[成员读写和计算组](performance/2026-12-22-member-cache.md#复现与核对)时使用含 `d8892c9` 的基准工具。以下两条运行命令分别生成独立报告，对应最终版加长预热后的两份计划。原有 `objects` 组的批次大小和运行顺序保持不变。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py b8c7e4d 3212ed2 --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites members --warmup 30 --samples 16 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites compute --warmup 16 --samples 12 --cycles 1
+```
 
 复测[标识符缓存与闭包查找](performance/2026-12-22-identifier-cache.md#复现与核对)时，`identifiers` 从 `39a2839` 起可用，`closures` 从 `416d3c0` 起可用。以下命令在当前工具下分别构建两版和三版对照。要核对历史测试包摘要，按记录使用对应版本的工具。
 
@@ -277,6 +304,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-22](performance/2026-12-22-member-cache.md) | 小米 9 SE，ARM64 ART | 成员缓存解除临时对象引用，比较固定读写、交替读写和计算负载，记录读取回退风险 |
 | [2026-12-22](performance/2026-12-22-identifier-cache.md) | 小米 9 SE，ARM64 ART | 标识符缓存解除局部环境引用，核对对象存活、计算分配与三版闭包查找耗时 |
 | [2026-12-22](performance/2026-12-22-sparse-array.md) | 小米 9 SE，ARM64 ART | 数组连续前缀与稀疏索引共存，核对远端写入收益、逆序填充代价与底层槽位 |
 | [2026-12-22](performance/2026-12-22-arraybuffer.md) | 小米 9 SE，ARM64 ART | ArrayBuffer 按需分配、等长转移与逐步扩容，记录底层存储变化和阻塞 GC |
