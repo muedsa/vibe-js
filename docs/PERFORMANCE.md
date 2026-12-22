@@ -35,6 +35,21 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 求和与数组读取在两轮共 18 组配对中均更快，复测的配对耗时分别下降 40.89% 和 32.52%。首轮即创建闭包时继续逐轮复制，未观察到稳定的耗时变化。
 
+### 数组连续写入与远端索引
+
+**2026-12-22 · `4e01648` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+采用[稀疏数组对照](performance/2026-12-22-sparse-array.md)中加长预热后的候选版本数据。每个场景在 6 个独立进程中各预热 20 批、采样 12 批。耗时和累计分配按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 顺序写入 1,024 项 | 7.4497 | 7.9513 | 1,686.000 | 0.06510 | 0.9288 |
+| 逆序填满 1,024 项 | 7.5584 | 8.1114 | 1,727.000 | 0.06684 | 0.9366 |
+| 空数组写入索引 32,767 | 0.0867 | 0.1273 | 10.125 | 0.00038 | 0.0059 |
+| 2,048 项后写入索引 1,000,001 | 0.4658 | 0.5644 | 172.750 | 0.00738 | 0.1006 |
+
+两种远端写入在两轮共 12 组对照中均更快，复测配对耗时分别下降 88.11% 和 49.14%。顺序写入未见稳定变化。逆序填满在 12 组中有 10 组略慢，复测累计分配增加 2.39%。
+
 ### ArrayBuffer 存储与转移
 
 **2026-12-22 · `7a70c68` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -90,6 +105,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，只有这组受 `--iterations` 影响 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
+| [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
 | [`buffers`](../vibe-js-core/src/jvmBenchmark/kotlin/ArrayBufferBenchmark.kt) | 初始 64 KiB、上限 1 MiB，256 KiB 等长转移，32 KiB 逐步扩至 256 KiB | 2,560、768、768 | 复用 AST，每次新建缓冲区与视图，计入读写、转移或扩容 |
 | [`typedarray`](../vibe-js-core/src/jvmBenchmark/kotlin/TypedArraySetBenchmark.kt) | `Uint8Array.set` 独立缓冲区 64 B、256 KiB，同一缓冲区向右重叠 64 KiB | 512、384、512 | 复用视图和 AST，每次写入源和目标的尾字节、执行复制、读取目标尾字节 |
 | [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 `await Promise.resolve(i)`、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
@@ -170,6 +186,15 @@ $target = Read-Host '输入已信任的 SSH 目标 user@host'
 python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites loops --warmup 10 --samples 12 --cycles 2
 ```
 
+复测[数组连续写入与远端索引](performance/2026-12-22-sparse-array.md)时，使用 `9c80821` 的场景清单。以下命令复现加长预热后的 6 组 A/A 和 6 组交叉对照。首轮使用 `--warmup 8 --samples 10`。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 5af2dd1 4e01648 --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites sparse --warmup 20 --samples 12 --cycles 1
+```
+
 复测[ArrayBuffer 存储与转移](performance/2026-12-22-arraybuffer.md)时，使用 `19853f5` 的场景清单。以下命令复现加长预热的 6 组对照。将参数改为 `--warmup 4 --samples 8` 即为首轮有效测量。两轮都从 6 组 A/A 开始。
 
 ```powershell
@@ -219,6 +244,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-22](performance/2026-12-22-sparse-array.md) | 小米 9 SE，ARM64 ART | 数组连续前缀与稀疏索引共存，核对远端写入收益、逆序填充代价与底层槽位 |
 | [2026-12-22](performance/2026-12-22-arraybuffer.md) | 小米 9 SE，ARM64 ART | ArrayBuffer 按需分配、等长转移与逐步扩容，记录底层存储变化和阻塞 GC |
 | [2026-12-22](performance/2026-12-22-for-let.md) | 小米 9 SE，ARM64 ART | 普通 `for (let …)` 复用循环环境，比较求和、数组读取与首轮闭包捕获 |
 | [2026-12-21](performance/2026-12-21-typedarray-set.md) | 小米 9 SE，ARM64 ART | 同类型 `TypedArray.set` 分块复制，对比短复制、大块复制与向右重叠复制 |
