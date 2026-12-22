@@ -87,13 +87,13 @@ open class JSObject(
     /**
      * 自有属性结构版本；属性新增/删除/重定义时递增。
      *
-     * 解释器的静态属性读取缓存用它判断缓存的描述符是否仍然有效；直接修改
+     * 解释器的全局标识符缓存用它判断缓存的描述符是否仍然有效；直接修改
      * 描述符 value 不改变结构，因此不需要递增。
      */
     internal var propertyVersion: Long = 0L
         private set
 
-    /** 是否允许解释器缓存自有数据属性读取；特殊对象子类覆盖为 false。 */
+    /** 自有数据描述符能否直接用于读写或全局标识符缓存；特殊对象子类覆盖为 false。 */
     internal open val cachesOwnDataProperties: Boolean get() = true
 
     private fun bumpPropertyVersion() {

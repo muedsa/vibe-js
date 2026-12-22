@@ -5014,10 +5014,7 @@ class Interpreter(
                         }
                         return getV(base, toPropertyKey(keyValue))
                     }
-                    // 普通对象的静态自有数据属性：命中缓存时跳过描述符复制和原型链遍历。
-                    val staticValue = readStaticOwnDataMember(expression, base)
-                    if (staticValue != null) return staticValue
-                    getV(base, memberKey(expression))
+                    getV(base, expression)
                 }
             }
 
@@ -6442,8 +6439,7 @@ class Interpreter(
             val function = if (privateName != null) {
                 getPrivateMember(base, resolvePrivateName(privateName))
             } else {
-                readStaticOwnDataMember(calleeExpression, base)
-                    ?: getV(base, memberKey(calleeExpression))
+                getV(base, calleeExpression)
             }
             val arguments = evaluateArguments(expression.arguments)
             if (!isCallable(function)) {
@@ -6702,7 +6698,7 @@ class Interpreter(
                     suspend fun key(): PropertyKey {
                         resolvedKey?.let { return it }
                         val result = keyValue?.let { toPropertyKey(it) }
-                            ?: PropertyKey.Str((target.property as Identifier).name)
+                            ?: checkNotNull(target.staticKey)
                         resolvedKey = result
                         return result
                     }
@@ -6777,24 +6773,23 @@ class Interpreter(
                 }
                 // 引用求值：base 与计算属性表达式先求值，ToPropertyKey 延迟到读写时；
                 // null/undefined 基对象在键转换之前抛 TypeError（规范 PutValue/GetValue 顺序）
-                val reference = preEvaluateMemberReference(target)
-                    ?: throw syntaxError("Invalid assignment target")
-                val base = reference.base
-                suspend fun key(): PropertyKey =
-                    reference.staticKey ?: toPropertyKey(reference.keyValue ?: JSUndefined)
+                val base = evaluate(target.obj)
+                val staticKey = target.staticKey
+                val keyValue = if (target.computed) evaluate(target.property) else null
+                suspend fun key(): PropertyKey = staticKey ?: toPropertyKey(checkNotNull(keyValue))
                 when {
                     operator == "=" -> {
                         val value = evaluate(expression.value)
                         if (base is JSNull || base is JSUndefined) {
                             throw typeError("Cannot set properties of null or undefined")
                         }
-                        if (base is JSTypedArray && reference.keyValue is JSNumber) {
-                            putV(base, reference.keyValue, value)
+                        if (base is JSTypedArray && keyValue is JSNumber) {
+                            putV(base, keyValue, value)
                             return value
                         }
                         // 数组整数下标的已有数据元素直接写入，避免构造属性键字符串。
-                        if (base is JSArray && reference.keyValue is JSNumber) {
-                            val index = base.indexForNumber(reference.keyValue.value)
+                        if (base is JSArray && keyValue is JSNumber) {
+                            val index = base.indexForNumber(keyValue.value)
                             if (index != null) {
                                 val result = base.trySetOwnDataElement(index, value)
                                 if (result != null) {
@@ -6805,8 +6800,7 @@ class Interpreter(
                                 }
                             }
                         }
-                        if (writeStaticOwnDataMember(target, base, value) == true) return value
-                        putV(base, key(), value, currentFrame.strict)
+                        putV(base, staticKey, keyValue, value)
                         value
                     }
 
@@ -6819,8 +6813,7 @@ class Interpreter(
                             current
                         } else {
                             val value = evaluate(expression.value)
-                            if (writeStaticOwnDataMember(target, base, value) == true) return value
-                            putV(base, key(), value, currentFrame.strict)
+                            putV(base, staticKey, keyValue, value)
                             value
                         }
                     }
@@ -6832,8 +6825,7 @@ class Interpreter(
                         val current = getV(base, key())
                         val right = evaluate(expression.value)
                         val result = applyBinary(operator.dropLast(1), current, right)
-                        if (writeStaticOwnDataMember(target, base, result) == true) return result
-                        putV(base, key(), result, currentFrame.strict)
+                        putV(base, staticKey, keyValue, result)
                         result
                     }
                 }
@@ -7722,11 +7714,7 @@ class Interpreter(
                     // GetSuperBase 先于 ToPropertyKey（测试会在 toString 中切换原型）
                     val base = superPropertyBaseOrNull()
                     if (base == null) throw typeError("Cannot read properties of null")
-                    val key = if (target.computed) {
-                        toPropertyKey(evaluate(target.property))
-                    } else {
-                        PropertyKey.Str((target.property as Identifier).name)
-                    }
+                    val key = memberKey(target)
                     val oldValue = getV(base, key)
                     val numericOldValue = conversions.toNumeric(oldValue)
                     val newValue = computeUpdate(numericOldValue, delta)
@@ -8105,12 +8093,36 @@ class Interpreter(
     }
 
     /** 计算成员访问的属性键。 */
-    private suspend fun memberKey(expression: MemberExpr): PropertyKey {
-        return if (expression.computed) {
-            toPropertyKey(evaluate(expression.property))
-        } else {
-            PropertyKey.Str((expression.property as Identifier).name)
+    private suspend fun memberKey(expression: MemberExpr): PropertyKey =
+        expression.staticKey ?: toPropertyKey(evaluate(expression.property))
+
+    /** 静态成员只在本次读取中使用当前接收者的自有数据描述符。 */
+    private suspend inline fun getV(base: JSValue, member: MemberExpr): JSValue {
+        val key = member.staticKey ?: return getV(base, toPropertyKey(evaluate(member.property)))
+        if (base is JSObject && base.cachesOwnDataProperties) {
+            val descriptor = base.getOwnProperty(key)
+            if (descriptor != null && descriptor.isData) return descriptor.value ?: JSUndefined
         }
+        return getV(base, key)
+    }
+
+    /** 右侧求值可能重定义属性。写回前重新取描述符，访问器、只读或特殊对象仍走通用 [[Set]]。 */
+    private suspend inline fun putV(
+        base: JSValue,
+        staticKey: PropertyKey.Str?,
+        keyValue: JSValue?,
+        value: JSValue,
+    ) {
+        if (staticKey != null && base is JSObject && base.cachesOwnDataProperties && base !is JSArguments) {
+            val descriptor = base.getOwnProperty(staticKey)
+            if (descriptor != null && descriptor.isData && descriptor.writable) {
+                // 宿主子类可返回描述符副本，写入必须落到接收者。
+                base.setOwnDataValue(staticKey, value)
+                return
+            }
+        }
+        val key = staticKey ?: toPropertyKey(checkNotNull(keyValue))
+        putV(base, key, value, currentFrame.strict)
     }
 
     /** 查找当前作用域链中拥有该绑定/属性的环境（Reference 的基环境）。 */
@@ -8133,13 +8145,6 @@ class Interpreter(
         return false
     }
 
-    /** 静态属性读取的单态缓存：对象身份 + 属性结构版本 + 自有数据描述符。 */
-    private class PropertyReadCache(
-        val objectValue: JSObject,
-        val version: Long,
-        val descriptor: PropertyDescriptor,
-    )
-
     /** 全局对象静态标识符的单态读取缓存。 */
     private class GlobalReadCache(
         val globalObject: JSObject,
@@ -8155,71 +8160,6 @@ class Interpreter(
         val objectVersion: Long,
         val lexicalVersion: Int,
     )
-
-    /** 读取静态成员的自有数据属性；非普通对象/访问器/未命中返回 null 交给通用 getV。 */
-    private fun readStaticOwnDataMember(expression: MemberExpr, base: JSValue): JSValue? {
-        if (expression.computed) return null
-        val name = (expression.property as? Identifier)?.name ?: return null
-        val objectValue = base as? JSObject ?: return null
-        if (!objectValue.cachesOwnDataProperties) return null
-        val cached = expression.inlineCache as? PropertyReadCache
-        if (cached != null &&
-            cached.objectValue === objectValue &&
-            cached.version == objectValue.propertyVersion
-        ) {
-            return cached.descriptor.value ?: JSUndefined
-        }
-        val descriptor = objectValue.getOwnProperty(PropertyKey.Str(name))
-        if (descriptor != null && descriptor.isData) {
-            expression.inlineCache = PropertyReadCache(
-                objectValue = objectValue,
-                version = objectValue.propertyVersion,
-                descriptor = descriptor,
-            )
-            return descriptor.value ?: JSUndefined
-        }
-        expression.inlineCache = null
-        return null
-    }
-
-    /**
-     * 静态成员的自有可写数据属性写入快路径。
-     *
-     * 只在普通对象、自有数据属性且可写时直接写值；访问器、只读属性、Proxy、
-     * 数组/TypedArray/arguments 等有专属语义的对象返回 null，由通用 putV 处理。
-     * 写入不改变属性结构，因此复用读取缓存中的描述符不会使版本失效。
-     */
-    private fun writeStaticOwnDataMember(
-        expression: MemberExpr,
-        base: JSValue,
-        value: JSValue,
-    ): Boolean? {
-        if (expression.computed) return null
-        val name = (expression.property as? Identifier)?.name ?: return null
-        val objectValue = base as? JSObject ?: return null
-        if (!objectValue.cachesOwnDataProperties || objectValue is JSArguments) return null
-        val cached = expression.inlineCache as? PropertyReadCache
-        if (cached != null &&
-            cached.objectValue === objectValue &&
-            cached.version == objectValue.propertyVersion
-        ) {
-            if (!cached.descriptor.isData || !cached.descriptor.writable) return null
-            objectValue.setOwnDataValue(PropertyKey.Str(name), value)
-            return true
-        }
-        val descriptor = objectValue.getOwnProperty(PropertyKey.Str(name))
-        if (descriptor == null || !descriptor.isData || !descriptor.writable) {
-            expression.inlineCache = null
-            return null
-        }
-        expression.inlineCache = PropertyReadCache(
-            objectValue = objectValue,
-            version = objectValue.propertyVersion,
-            descriptor = descriptor,
-        )
-        objectValue.setOwnDataValue(PropertyKey.Str(name), value)
-        return true
-    }
 
     private suspend fun readIdentifierValue(expression: Identifier): JSValue =
         readIdentifierImmediate(expression) ?: readIdentifierFallback(expression)

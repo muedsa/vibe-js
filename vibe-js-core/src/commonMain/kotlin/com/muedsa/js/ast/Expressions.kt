@@ -1,6 +1,7 @@
 package com.muedsa.js.ast
 
 import com.muedsa.js.lexer.SourceRange
+import com.muedsa.js.runtime.value.PropertyKey
 
 /** 标识符（变量名）。 */
 class Identifier(
@@ -221,8 +222,14 @@ class MemberExpr(
     override val range: SourceRange,
 ) : Expression() {
 
-    /** 解释器的自有数据属性读取缓存；类型与失效规则由解释器维护。 */
-    internal var inlineCache: Any? = null
+    // 只复用源码确定的字符串键，避免长寿命的 AST 留住上次访问的对象或属性值。
+    private var cachedKey: PropertyKey.Str? = null
+
+    internal val staticKey: PropertyKey.Str?
+        get() {
+            if (computed || property !is Identifier) return null
+            return cachedKey ?: PropertyKey.Str(property.name).also { cachedKey = it }
+        }
 }
 
 /** 函数调用。 */
