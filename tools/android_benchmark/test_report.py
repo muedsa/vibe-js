@@ -76,6 +76,16 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["buffers"]))
 
+    def test_sparse_arrays_have_their_own_fixed_indices_and_control(self):
+        spec = manifest(2)
+        spec["iterations"] = 10000
+        plan = list(schedule(spec, 1, ["sparse"]))
+        self.assertEqual(plan[0], "aa 1 0 1 sparse denseAppend:16:2047 sparseWrite:256:32810 sparseAfterDense:96:1000044")
+        self.assertEqual(plan, list(schedule(manifest(2), 1, ["sparse"])))
+        del spec["harnesses"]["sparse"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["sparse"]))
+
     def test_reject_invalid_selection(self):
         for suites in ([], ["async", "async"], ["unknown"]):
             with self.assertRaises(ValueError):

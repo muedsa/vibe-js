@@ -7,6 +7,7 @@ SOURCES = {
     "typedarray": "TypedArraySetBenchmark.kt",
     "loops": "ForLetBenchmark.kt",
     "buffers": "ArrayBufferBenchmark.kt",
+    "sparse": "SparseArrayBenchmark.kt",
     "async": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
@@ -44,6 +45,10 @@ def cases(n):
         "bufferReserve": Case("buffers", "ArrayBuffer 64 KiB，上限 1 MiB", 2560, 65536 + 1048576 + 42),
         "bufferTransfer": Case("buffers", "ArrayBuffer 256 KiB 等长转移", 768, 42),
         "bufferGrow": Case("buffers", "ArrayBuffer 32 KiB 逐步增至 256 KiB", 768, 262144 + 42),
+        # 先测连续写入，避免对照场景受大空洞分配和随后的 GC 影响。
+        "denseAppend": Case("sparse", "数组连续写入 1024 项", 16, 1024 + 1023),
+        "sparseWrite": Case("sparse", "空数组写入索引 32767", 256, 32768 + 42),
+        "sparseAfterDense": Case("sparse", "2048 项后写入索引 1000001", 96, 1_000_002 + 42),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),

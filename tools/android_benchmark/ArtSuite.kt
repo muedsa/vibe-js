@@ -6,6 +6,7 @@ import benchmark.ForLetBenchmark
 import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
 import benchmark.PromiseResolveBenchmark
+import benchmark.SparseArrayBenchmark
 import benchmark.TypedArraySetBenchmark
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
@@ -20,6 +21,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
+        "sparse" -> SparseArrayBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects" -> ObjectEnvironmentBenchmark().apply { setUp() }
@@ -34,6 +36,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is TypedArraySetBenchmark -> bench.tearDown()
             is ForLetBenchmark -> bench.tearDown()
             is ArrayBufferBenchmark -> bench.tearDown()
+            is SparseArrayBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
@@ -80,6 +83,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "bufferReserve" -> record { bench.bufferReserve() }
                 "bufferTransfer" -> record { bench.bufferTransfer() }
                 "bufferGrow" -> record { bench.bufferGrow() }
+                else -> error(name)
+            }
+            is SparseArrayBenchmark -> when (name) {
+                "denseAppend" -> record { bench.denseAppend() }
+                "sparseWrite" -> record { bench.sparseWrite() }
+                "sparseAfterDense" -> record { bench.sparseAfterDense() }
                 else -> error(name)
             }
             is AsyncBenchmark -> when (name) {
