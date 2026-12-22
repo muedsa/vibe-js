@@ -6776,59 +6776,47 @@ class Interpreter(
                 val base = evaluate(target.obj)
                 val staticKey = target.staticKey
                 val keyValue = if (target.computed) evaluate(target.property) else null
-                suspend fun key(): PropertyKey = staticKey ?: toPropertyKey(checkNotNull(keyValue))
-                when {
-                    operator == "=" -> {
-                        val value = evaluate(expression.value)
-                        if (base is JSNull || base is JSUndefined) {
-                            throw typeError("Cannot set properties of null or undefined")
-                        }
-                        if (base is JSTypedArray && keyValue is JSNumber) {
-                            putV(base, keyValue, value)
-                            return value
-                        }
-                        // 数组整数下标的已有数据元素直接写入，避免构造属性键字符串。
-                        if (base is JSArray && keyValue is JSNumber) {
-                            val index = base.indexForNumber(keyValue.value)
-                            if (index != null) {
-                                val result = base.trySetOwnDataElement(index, value)
-                                if (result != null) {
-                                    if (!result && currentFrame.strict) {
-                                        throw typeError("Cannot assign to property '$index'")
-                                    }
-                                    return value
+                val value = if (operator == "=") {
+                    val right = evaluate(expression.value)
+                    if (base is JSNull || base is JSUndefined) {
+                        throw typeError("Cannot set properties of null or undefined")
+                    }
+                    if (base is JSTypedArray && keyValue is JSNumber) {
+                        putV(base, keyValue, right)
+                        return right
+                    }
+                    // 数组整数下标的已有数据元素直接写入，避免构造属性键字符串。
+                    if (base is JSArray && keyValue is JSNumber) {
+                        val index = base.indexForNumber(keyValue.value)
+                        if (index != null) {
+                            val result = base.trySetOwnDataElement(index, right)
+                            if (result != null) {
+                                if (!result && currentFrame.strict) {
+                                    throw typeError("Cannot assign to property '$index'")
                                 }
+                                return right
                             }
                         }
-                        putV(base, staticKey, keyValue, value)
-                        value
                     }
-
-                    isLogicalAssignment(operator) -> {
-                        if (base is JSNull || base is JSUndefined) {
-                            throw typeError("Cannot read properties of null or undefined")
-                        }
-                        val current = getV(base, key())
-                        if (!shouldAssignLogical(operator, current)) {
-                            current
-                        } else {
-                            val value = evaluate(expression.value)
-                            putV(base, staticKey, keyValue, value)
-                            value
-                        }
+                    right
+                } else {
+                    if (base is JSNull || base is JSUndefined) {
+                        throw typeError("Cannot read properties of null or undefined")
                     }
-
-                    else -> {
-                        if (base is JSNull || base is JSUndefined) {
-                            throw typeError("Cannot read properties of null or undefined")
-                        }
-                        val current = getV(base, key())
-                        val right = evaluate(expression.value)
-                        val result = applyBinary(operator.dropLast(1), current, right)
-                        putV(base, staticKey, keyValue, result)
-                        result
+                    val current = getV(base, staticKey ?: toPropertyKey(checkNotNull(keyValue)))
+                    if (isLogicalAssignment(operator)) {
+                        if (!shouldAssignLogical(operator, current)) return current
+                        evaluate(expression.value)
+                    } else {
+                        applyBinary(operator.dropLast(1), current, evaluate(expression.value))
                     }
                 }
+                if (staticKey != null) {
+                    putV(base, staticKey, value)
+                } else {
+                    putV(base, toPropertyKey(checkNotNull(keyValue)), value, currentFrame.strict)
+                }
+                value
             }
 
             is ArrayLiteral, is ObjectLiteral -> {
@@ -8096,9 +8084,9 @@ class Interpreter(
     private suspend fun memberKey(expression: MemberExpr): PropertyKey =
         expression.staticKey ?: toPropertyKey(evaluate(expression.property))
 
-    /** 静态成员只在本次读取中使用当前接收者的自有数据描述符。 */
-    private suspend inline fun getV(base: JSValue, member: MemberExpr): JSValue {
-        val key = member.staticKey ?: return getV(base, toPropertyKey(evaluate(member.property)))
+    /** 静态成员只在本次读取中使用自有数据描述符。计算键单独求值，避免所有成员读取都创建续体。 */
+    private suspend fun getV(base: JSValue, member: MemberExpr): JSValue {
+        val key = member.staticKey ?: return getComputedMember(base, member.property)
         if (base is JSObject && base.cachesOwnDataProperties) {
             val descriptor = base.getOwnProperty(key)
             if (descriptor != null && descriptor.isData) return descriptor.value ?: JSUndefined
@@ -8106,22 +8094,19 @@ class Interpreter(
         return getV(base, key)
     }
 
+    private suspend fun getComputedMember(base: JSValue, property: Expression): JSValue =
+        getV(base, toPropertyKey(evaluate(property)))
+
     /** 右侧求值可能重定义属性。写回前重新取描述符，访问器、只读或特殊对象仍走通用 [[Set]]。 */
-    private suspend inline fun putV(
-        base: JSValue,
-        staticKey: PropertyKey.Str?,
-        keyValue: JSValue?,
-        value: JSValue,
-    ) {
-        if (staticKey != null && base is JSObject && base.cachesOwnDataProperties && base !is JSArguments) {
-            val descriptor = base.getOwnProperty(staticKey)
+    private suspend fun putV(base: JSValue, key: PropertyKey.Str, value: JSValue) {
+        if (base is JSObject && base.cachesOwnDataProperties && base !is JSArguments) {
+            val descriptor = base.getOwnProperty(key)
             if (descriptor != null && descriptor.isData && descriptor.writable) {
                 // 宿主子类可返回描述符副本，写入必须落到接收者。
-                base.setOwnDataValue(staticKey, value)
+                base.setOwnDataValue(key, value)
                 return
             }
         }
-        val key = staticKey ?: toPropertyKey(checkNotNull(keyValue))
         putV(base, key, value, currentFrame.strict)
     }
 
