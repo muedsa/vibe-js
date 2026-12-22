@@ -12,6 +12,7 @@ SOURCES = {
     "async": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
+    "closures": "ObjectEnvironmentBenchmark.kt",
     "lifecycle": "EngineLifecycleBenchmark.kt",
     "parsing": "ParsingBenchmark.kt",
 }
@@ -66,6 +67,8 @@ def cases(n):
         "propertyGet": Case("objects", "属性读取", 8, 1000),
         "propertySet": Case("objects", "属性写入", 8, 999),
         "closureLookup": Case("objects", "闭包变量查找", 4, 10000),
+        # 对象组的短批次多次遇到 ART 分配计数未递增。单独放大闭包批次，保留原有对象组口径。
+        "closureLookupBatch": Case("closures", "闭包变量查找", 32, 10000),
         "engineCreate": Case("lifecycle", "创建引擎", 8, 1),
         "engineCreateClose": Case("lifecycle", "创建并关闭", 8, 1),
         "engineRunAndClose": Case("lifecycle", "创建、执行并关闭", 8, 7),

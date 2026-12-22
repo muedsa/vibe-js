@@ -77,7 +77,7 @@ def build(refs, iterations):
     kotlinc = [*java, "-cp", classpath(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                "-no-stdlib", "-no-reflect", "-jvm-target", "1.8", "-nowarn"]
     # 只缩放循环长度。各被测版本共用这一份源码和编译后的基准，避免旧提交缺少新场景。
-    # compute 和 identifiers 独立运行，但共用同一份调整过循环次数的源码。
+    # 多个独立运行的基准组可以共用同一份源码，每个文件只处理和编译一次。
     snapshots = {suite: out / filename for suite, filename in SOURCES.items()}
     for filename in dict.fromkeys(SOURCES.values()):
         source = (BENCH / filename).read_text("utf-8")
