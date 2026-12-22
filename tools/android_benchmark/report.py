@@ -108,7 +108,8 @@ def summary(folder):
     suites = config.get("suites", ["compute"])
     jobs = select(config["manifest"], suites)
     iterations = config["manifest"]["iterations"]
-    compute = f"计算场景每次调用循环 {iterations} 次。" if "compute" in suites else ""
+    scaled = "、".join(s for s in suites if s in ("compute", "identifiers"))
+    compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
 
     def temperatures(sensor):
         values = [r[f"{edge}_{sensor}_mC"] / 1000 for r in forks for edge in ("start", "end")]

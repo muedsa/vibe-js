@@ -17,7 +17,7 @@ import kotlinx.coroutines.runBlocking
 /** 每个 ART 进程只初始化所选基准。保持 JVM 基准原有的引擎和 AST 复用边界。 */
 internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
-        "compute" -> ComputeBenchmark().apply { setUp() }
+        "compute", "identifiers" -> ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
@@ -65,6 +65,10 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "bitwiseLoop" -> record { bench.bitwiseLoop() }
                 "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
                 "functionCallLoop" -> record { bench.functionCallLoop() }
+                "localReadLoop" -> record { bench.localReadLoop() }
+                "localUpdateLoop" -> record { bench.localUpdateLoop() }
+                "compoundAssignmentLoop" -> record { bench.compoundAssignmentLoop() }
+                "globalUpdateLoop" -> record { bench.globalUpdateLoop() }
                 else -> error(name)
             }
             is TypedArraySetBenchmark -> when (name) {

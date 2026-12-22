@@ -44,6 +44,17 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["resolve"]))
 
+    def test_identifiers_share_compute_iterations_but_keep_separate_processes(self):
+        spec = manifest(2)
+        spec["iterations"] = 10000
+        plan = list(schedule(spec, 1, ["compute", "identifiers"]))
+        self.assertEqual(plan[2], "aa 1 0 1 identifiers localReadLoop:1:100000 localUpdateLoop:1:10000 "
+                                  "compoundAssignmentLoop:1:49995000 globalUpdateLoop:1:10000")
+        del spec["harnesses"]["identifiers"]
+        self.assertEqual(list(schedule(spec, 1, ["compute"])), [s for s in plan if " compute " in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["identifiers"]))
+
     def test_typedarray_batch_counts_are_independent_of_compute_iterations(self):
         spec = manifest(2)
         spec["iterations"] = 10000

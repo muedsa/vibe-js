@@ -77,15 +77,15 @@ def build(refs, iterations):
     kotlinc = [*java, "-cp", classpath(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                "-no-stdlib", "-no-reflect", "-jvm-target", "1.8", "-nowarn"]
     # 只缩放循环长度。各被测版本共用这一份源码和编译后的基准，避免旧提交缺少新场景。
-    snapshots = {}
-    for suite, filename in SOURCES.items():
+    # compute 和 identifiers 独立运行，但共用同一份调整过循环次数的源码。
+    snapshots = {suite: out / filename for suite, filename in SOURCES.items()}
+    for filename in dict.fromkeys(SOURCES.values()):
         source = (BENCH / filename).read_text("utf-8")
-        if suite == "compute":
+        if filename == SOURCES["compute"]:
             source, n = re.subn(r"const val ITERATIONS = 100_000\b", f"const val ITERATIONS = {iterations}", source)
             if n != 1:
                 raise ValueError("ComputeBenchmark 循环常量已改变，请核对负载和期望结果。")
-        snapshots[suite] = out / filename
-        snapshots[suite].write_text(source, encoding="utf-8", newline="\n")
+        (out / filename).write_text(source, encoding="utf-8", newline="\n")
     engines = []
     for rev in revisions:
         print(f"编译 {rev}", flush=True)
@@ -99,7 +99,7 @@ def build(refs, iterations):
     harness = out / "benchmark.jar"
     adapter = HERE / "ArtSuite.kt"
     run(*kotlinc, "-cp", classpath([*runtime, *annotations, engines[-1]]),
-        "-Xfriend-paths=" + str(engines[-1]), "-d", harness, *snapshots.values(), adapter)
+        "-Xfriend-paths=" + str(engines[-1]), "-d", harness, *dict.fromkeys(snapshots.values()), adapter)
     probe = HERE / "ArtBenchmark.java"
     run(jdk / "javac", "-encoding", "UTF-8", "--release", "8", "-Xlint:-options",
         "-cp", classpath([android, harness, *runtime, *annotations]), "-d", out, probe)

@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
+    "identifiers": "ComputeBenchmark.kt",
     "typedarray": "TypedArraySetBenchmark.kt",
     "loops": "ForLetBenchmark.kt",
     "buffers": "ArrayBufferBenchmark.kt",
@@ -32,6 +33,10 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
+        "localReadLoop": Case("identifiers", "局部变量读取", 1, n * 10),
+        "localUpdateLoop": Case("identifiers", "局部变量自增", 1, n),
+        "compoundAssignmentLoop": Case("identifiers", "局部变量复合赋值", 1, n * (n - 1) // 2),
+        "globalUpdateLoop": Case("identifiers", "全局变量自增", 1, n),
         # 批量复制消除了整段临时数组。放大批次以跨过 ART 计数更新间隔，
         # 同时限制 256 KiB 场景的调用数，给逐字节复制的旧版本留出运行时间。
         "setSmall": Case("typedarray", "Uint8Array.set 64 B", 512, 42),
