@@ -15,6 +15,7 @@ import kotlinx.benchmark.State
 import kotlinx.benchmark.TearDown
 import kotlinx.benchmark.Warmup
 import kotlinx.coroutines.runBlocking
+import org.intellij.lang.annotations.Language
 
 /**
  * 对象与环境基准。
@@ -34,6 +35,7 @@ open class ObjectEnvironmentBenchmark {
     private lateinit var objectCreate: Program
     private lateinit var propertyGet: Program
     private lateinit var propertySet: Program
+    private lateinit var propertySwitch: Program
     private lateinit var closureLookup: Program
 
     @Setup
@@ -62,6 +64,22 @@ open class ObjectEnvironmentBenchmark {
                 outer()();
             """.trimIndent()
         )
+        // 同一对读写节点逐轮切换接收者，给末值不同权重以识别写错对象。
+        @Language("JavaScript")
+        val switchSource = """
+            (function () {
+              var left = { x: 1 };
+              var right = { x: 2 };
+              var sum = 0;
+              for (var i = 0; i < 1000; i++) {
+                var target = (i & 1) ? right : left;
+                sum += target.x;
+                target.x = i;
+              }
+              return sum + left.x * 2 + right.x * 3;
+            })();
+        """.trimIndent()
+        propertySwitch = engine.parse(switchSource)
     }
 
     @TearDown
@@ -75,6 +93,9 @@ open class ObjectEnvironmentBenchmark {
 
     @Benchmark
     fun propertySet(): JSValue = runBlocking { engine.run(propertySet) }
+
+    @Benchmark
+    fun propertySwitch(): JSValue = runBlocking { engine.run(propertySwitch) }
 
     @Benchmark
     fun closureLookup(): JSValue = runBlocking { engine.run(closureLookup) }

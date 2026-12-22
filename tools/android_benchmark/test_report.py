@@ -66,6 +66,16 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["closures"]))
 
+    def test_members_use_fixed_batches_without_changing_objects_or_closures(self):
+        spec = manifest(2)
+        plan = list(schedule(spec, 1, ["objects", "members", "closures"]))
+        self.assertEqual(plan[2], "aa 1 0 1 members propertyGetBatch:40:1000 propertySetBatch:40:999 "
+                                  "propertySwitch:24:502499")
+        del spec["harnesses"]["members"]
+        self.assertEqual(list(schedule(spec, 1, ["objects", "closures"])), [s for s in plan if " members " not in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["members"]))
+
     def test_typedarray_batch_counts_are_independent_of_compute_iterations(self):
         spec = manifest(2)
         spec["iterations"] = 10000

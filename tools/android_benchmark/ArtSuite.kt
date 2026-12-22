@@ -24,7 +24,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "sparse" -> SparseArrayBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
-        "objects", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
+        "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
         else -> error("未知基准组 $suite")
@@ -110,8 +110,9 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             }
             is ObjectEnvironmentBenchmark -> when (name) {
                 "objectCreate" -> record { (bench.objectCreate() as JSNumber).value }
-                "propertyGet" -> record { (bench.propertyGet() as JSNumber).value }
-                "propertySet" -> record { (bench.propertySet() as JSNumber).value }
+                "propertyGet", "propertyGetBatch" -> record { (bench.propertyGet() as JSNumber).value }
+                "propertySet", "propertySetBatch" -> record { (bench.propertySet() as JSNumber).value }
+                "propertySwitch" -> record { (bench.propertySwitch() as JSNumber).value }
                 "closureLookup", "closureLookupBatch" -> record { (bench.closureLookup() as JSNumber).value }
                 else -> error(name)
             }
