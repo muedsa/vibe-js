@@ -88,6 +88,28 @@ class ScopeSlotRegressionTest {
     }
 
     @Test
+    fun `同一位上的名字被删除后其余局部变量仍能遮蔽外层`() = runTest {
+        // 单字符 a 与 A 的哈希低五位相同，删除其中一个不能让另一个被跳过。
+        val result = script(
+            """
+            let a = 100;
+            function check() {
+              var a = 3;
+              eval("var A = 7");
+              function bump() {
+                return ++a;
+              }
+              const first = bump();
+              delete A;
+              return [first, bump(), a].join(":");
+            }
+            [check(), a].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("4:5:5:100", text(result))
+    }
+
+    @Test
     fun `赋值右侧引入同名绑定仍写回求值前的引用`() = runTest {
         // 复合赋值对原来的 lref 执行 PutValue，第二轮不应重新解析到 eval 新建的绑定。
         val result = script(

@@ -8274,16 +8274,23 @@ class Interpreter(
      * 直接 eval 可以在两次访问之间新增或删除中间层的绑定。
      */
     private fun resolveSlotBinding(expression: Identifier, lexical: Environment): Binding? {
+        val name = expression.name
+        val targetDepth = expression.slotDepth
+        // 最常见的当前层命中不需要计算名字哈希。
+        if (targetDepth == 0 && lexical is DeclarativeEnvironment) {
+            lexical.bindingAtSlot(expression.slotIndex, name)?.let { return it }
+        }
+        val nameBit = DeclarativeEnvironment.slotNameBit(name)
         var current: Environment? = lexical
         var depth = 0
         while (current is DeclarativeEnvironment) {
-            if (depth == expression.slotDepth) {
-                val binding = current.bindingAtSlot(expression.slotIndex, expression.name)
+            if (depth > 0 && depth == targetDepth) {
+                val binding = current.bindingAtSlot(expression.slotIndex, name)
                 if (binding != null) return binding
             }
-            val slot = current.slotIndex(expression.name)
+            val slot = current.slotIndex(name, nameBit)
             if (slot != null) {
-                val binding = current.bindingAtSlot(slot, expression.name)
+                val binding = current.bindingAtSlot(slot, name)
                 if (binding != null) {
                     expression.slotDepth = depth
                     expression.slotIndex = slot

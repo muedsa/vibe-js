@@ -119,6 +119,10 @@ open class DeclarativeEnvironment(
     private var slotBindings: ArrayList<Binding?>? = null
     private var slotByName: HashMap<String, Int>? = null
 
+    // 每个名字按哈希低五位占一位。只能据此排除名字，碰撞时仍逐名检查。
+    // 删除后保留该位，因为同名槽位可以复用，其他名字也可能落在同一位。
+    private var slotNameBits: Int = 0
+
     /** 绑定结构版本；新增/删除/替换绑定时递增，供标识符缓存失效。 */
     internal var version: Int = 0
         private set
@@ -152,6 +156,7 @@ open class DeclarativeEnvironment(
             val slot = bindings.size
             names.add(name)
             bindings.add(binding)
+            slotNameBits = slotNameBits or slotNameBit(name)
             slotByName?.put(name, slot)
             if (slotByName == null && names.size >= SLOT_INDEX_THRESHOLD) {
                 ensureSlotIndex(names)
@@ -172,7 +177,8 @@ open class DeclarativeEnvironment(
         slotByName = index
     }
 
-    internal fun slotIndex(name: String): Int? = findSlot(name)
+    internal fun slotIndex(name: String, nameBit: Int): Int? =
+        if (slotNameBits and nameBit == 0) null else findSlot(name)
 
     internal fun bindingAtSlot(slot: Int, name: String): Binding? {
         val bindings = slotBindings ?: return null
@@ -366,8 +372,10 @@ open class DeclarativeEnvironment(
     /** 当前作用域是否已有同名绑定。 */
     fun hasLocal(name: String): Boolean = bindingForName(name) != null
 
-    private companion object {
-        const val SLOT_INDEX_THRESHOLD = 8
+    internal companion object {
+        private const val SLOT_INDEX_THRESHOLD = 8
+
+        internal fun slotNameBit(name: String): Int = 1 shl (name.hashCode() and 31)
     }
 }
 
