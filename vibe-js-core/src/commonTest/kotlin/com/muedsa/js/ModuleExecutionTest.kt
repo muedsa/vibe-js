@@ -103,6 +103,35 @@ class ModuleExecutionTest {
     }
 
     @Test
+    fun `导入绑定优先于同名全局词法槽位且不可写`() = runTest {
+        val engine = Engine()
+        try {
+            engine.run("let value = 7;")
+            val namespace = engine.runModule(
+                source(
+                    "a",
+                    """
+                    import { value } from "./b.js";
+                    export const before = value;
+                    export let errorName;
+                    try {
+                      value++;
+                    } catch (error) {
+                      errorName = error.name;
+                    }
+                    """.trimIndent(),
+                ),
+                Provider(mapOf("./b.js" to source("b", "export const value = 3;"))),
+            )
+            assertEquals(3.0, (engine.interpreter.getProperty(namespace, PropertyKey.Str("before")) as JSNumber).value)
+            assertEquals("TypeError", (engine.interpreter.getProperty(namespace, PropertyKey.Str("errorName")) as JSString).value)
+            assertEquals(7.0, (engine.run("value") as JSNumber).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `模块顶层 this 为 undefined 且严格模式生效`() = runTest {
         val engine = Engine()
         val namespace = engine.runModule(

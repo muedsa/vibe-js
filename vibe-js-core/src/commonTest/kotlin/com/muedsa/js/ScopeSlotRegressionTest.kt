@@ -65,6 +65,145 @@ class ScopeSlotRegressionTest {
     }
 
     @Test
+    fun `直接 eval 在闭包与外层之间添加或删除同名绑定后重新解析读写`() = runTest {
+        val result = script(
+            """
+            let value = 1;
+            function check() {
+              function change() {
+                const before = value;
+                value += 2;
+                return [before, value++].join(":");
+              }
+              const first = change();
+              eval("var value = 10");
+              const second = change();
+              delete value;
+              return [first, second, change()].join(":");
+            }
+            [check(), value].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("1:3:10:12:4:6:7", text(result))
+    }
+
+    @Test
+    fun `赋值右侧引入同名绑定仍写回求值前的引用`() = runTest {
+        // 复合赋值对原来的 lref 执行 PutValue，第二轮不应重新解析到 eval 新建的绑定。
+        val result = script(
+            """
+            let value = 1;
+            function check() {
+              for (var i = 0; i < 2; i++) {
+                value += i === 0 ? 2 : eval("var value = 9; 4");
+              }
+              return value;
+            }
+            [check(), value].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("9:7", text(result))
+    }
+
+    @Test
+    fun `可删除绑定在右侧删除并重建时写入新绑定`() = runTest {
+        val result = script(
+            """
+            let value = 1;
+            function check() {
+              eval("var value = 3");
+              for (var i = 0; i < 2; i++) {
+                value += i === 0 ? 1 : eval("delete value; eval('var value = 5'); 6");
+              }
+              return value;
+            }
+            [check(), value].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("10:1", text(result))
+    }
+
+    @Test
+    fun `右侧删除引用的可删除绑定后在原环境重建而不写入外层`() = runTest {
+        val result = script(
+            """
+            let value = 1;
+            function check() {
+              eval("var value = 3");
+              value += (delete value, 4);
+              return [value, delete value, value].join(":");
+            }
+            [check(), value].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("7:true:1:1", text(result))
+    }
+
+    @Test
+    fun `异步函数交错挂起时保留各自的赋值引用`() = runTest {
+        val engine = Engine()
+        try {
+            @Language("JavaScript")
+            val source = """
+                var answers = [];
+                async function add(n) {
+                  n += await Promise.resolve(2);
+                  answers.push(n);
+                }
+                add(1);
+                add(8);
+            """.trimIndent()
+            engine.run(source)
+            assertEquals("3:10", text(engine.run("answers.join(':')")))
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `递归求值复用同一赋值节点时各层写入各自的参数`() = runTest {
+        val result = script(
+            """
+            function total(n) {
+              if (n > 0) n += total(n - 1);
+              return n;
+            }
+            [total(4), total(3)].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("10:6", text(result))
+    }
+
+    @Test
+    fun `同一程序在不同引擎复用时重新核对槽位名与只读绑定`() = runTest {
+        val first = Engine()
+        val second = Engine()
+        try {
+            first.run("let value = 0;")
+            second.run("let other = 8; const value = 10;")
+            @Language("JavaScript")
+            val source = """
+                var errorName = "";
+                try {
+                  value ||= 2;
+                  value++;
+                } catch (error) {
+                  errorName = error.name;
+                }
+                value + ":" + errorName;
+            """.trimIndent()
+            val program = first.parse(source)
+            assertEquals("3:", text(first.run(program)))
+            assertEquals("10:TypeError", text(second.run(program)))
+            assertEquals("8", text(second.run("other")))
+            assertEquals("4:", text(first.run(program)))
+        } finally {
+            second.close()
+            first.close()
+        }
+    }
+
+    @Test
     fun `每轮 let 环境产生独立捕获`() = runTest {
         val result = script(
             """
