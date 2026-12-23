@@ -375,6 +375,14 @@ open class DeclarativeEnvironment(
     }
 }
 
+/** 只有引擎创建的顶层词法环境才有固定的普通全局对象父层，不会经过 with 或模块导入。 */
+internal class GlobalLexicalEnvironment(
+    val globalObject: GlobalObject,
+    access: PropertyAccess,
+) : DeclarativeEnvironment(
+    parent = ObjectEnvironment(bindingObject = globalObject, access = access, isVarScope = true),
+)
+
 /**
  * 对象环境：变量绑定委托给对象的属性。
  *

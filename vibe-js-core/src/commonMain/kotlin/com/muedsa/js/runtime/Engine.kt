@@ -91,15 +91,7 @@ class Engine(
         intrinsics.initialize()
 
         // 2. 构造全局环境：全局 let/const -> 全局对象环境（var/function）
-        context.globalEnvironment = DeclarativeEnvironment(
-            parent = ObjectEnvironment(
-                bindingObject = globalObject,
-                parent = null,
-                access = interpreter,
-                isVarScope = true,
-            ),
-            isVarScope = false,
-        )
+        context.globalEnvironment = GlobalLexicalEnvironment(globalObject, interpreter)
 
         // 3. 安装 ECMAScript 标准内建
         CoreBuiltins.install(registry)

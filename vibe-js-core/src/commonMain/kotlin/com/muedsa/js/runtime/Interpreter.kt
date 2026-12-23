@@ -6670,9 +6670,10 @@ class Interpreter(
         return when (val target = expression.target) {
             is Identifier -> {
                 // 先解析 Reference 的基环境，避免 RHS/访问器删除绑定后写错位置。
-                val slot = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val lexical = currentFrame.lexicalEnv
+                val slot = resolveSlotBinding(target, lexical)
                 val binding = slot?.takeUnless { it.deletable }
-                val global = if (slot == null) getV(context.globalObject, target) else null
+                val global = if (slot == null) getV(lexical, target) else null
                 val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
                 when {
                     operator == "=" -> {
@@ -7710,9 +7711,10 @@ class Interpreter(
         val delta = if (expression.operator == "++") 1.0 else -1.0
         return when (val target = expression.target) {
             is Identifier -> {
-                val slot = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val lexical = currentFrame.lexicalEnv
+                val slot = resolveSlotBinding(target, lexical)
                 val binding = slot?.takeUnless { it.deletable }
-                val global = if (slot == null) getV(context.globalObject, target) else null
+                val global = if (slot == null) getV(lexical, target) else null
                 val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
                 val oldValue = readImmediateTarget(target, binding, global)
                     ?: readIdentifierReference(owner, target.name)
@@ -8166,21 +8168,19 @@ class Interpreter(
 
     /** null 表示需要通过环境的内部方法解析，JS 的 undefined 和 null 都是实际命中值。 */
     private fun readIdentifierImmediate(expression: Identifier): JSValue? {
-        val binding = resolveSlotBinding(expression, currentFrame.lexicalEnv)
+        val lexical = currentFrame.lexicalEnv
+        val binding = resolveSlotBinding(expression, lexical)
         if (binding != null) return readBindingValue(expression, binding)
-        return getV(context.globalObject, expression)
+        return getV(lexical, expression)
     }
 
     /**
      * 仅在已排除词法绑定的顶层脚本中直接读取全局自有数据属性。
      * 全局对象是普通对象，访问器、原型属性和 with 仍须通过环境解析。
      */
-    private fun getV(base: GlobalObject, expression: Identifier): JSValue? {
-        val lexical = currentFrame.lexicalEnv
-        if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return null
-        val owner = lexical.parent as? ObjectEnvironment ?: return null
-        if (owner.bindingObject !== base || owner.parent != null || owner.withBaseObject() != null) return null
-        val descriptor = base.identifierProperty(expression) ?: return null
+    private fun getV(lexical: Environment, expression: Identifier): JSValue? {
+        if (lexical !is GlobalLexicalEnvironment || lexical.globalObject !== context.globalObject) return null
+        val descriptor = lexical.globalObject.identifierProperty(expression) ?: return null
         return if (descriptor.isData) descriptor.value ?: JSUndefined else null
     }
 
@@ -8197,20 +8197,22 @@ class Interpreter(
         currentFrame.lexicalEnv.getBinding(expression.name)
             ?: throw referenceError("${expression.name} is not defined")
 
+    private fun resolveSlotBinding(expression: Identifier, lexical: Environment): Binding? {
+        // 只有全局 var 的脚本无需查找词法槽位。新增 let/const 后自动恢复遮蔽检查。
+        if (lexical is GlobalLexicalEnvironment && !lexical.hasBindingSlots) return null
+        return resolveDeclarativeBinding(expression, lexical)
+    }
+
     /**
      * 深度和槽位仅是提示。逐层检查更近的同名绑定，不能跨过 with 或模块导入；
      * 直接 eval 可以在两次访问之间新增或删除中间层的绑定。
      */
-    private fun resolveSlotBinding(expression: Identifier, lexical: Environment): Binding? {
+    private fun resolveDeclarativeBinding(expression: Identifier, lexical: Environment): Binding? {
         val name = expression.name
         val targetDepth = expression.slotDepth
         // 最常见的当前层命中不需要计算名字哈希。
         if (targetDepth == 0 && lexical is DeclarativeEnvironment) {
             lexical.bindingAtSlot(expression.slotIndex, name)?.let { return it }
-        }
-        // 只有全局 var 的脚本没有词法槽位。新增 let/const 后自动恢复逐层遮蔽检查。
-        if (lexical is DeclarativeEnvironment && !lexical.hasBindingSlots && lexical.parent is ObjectEnvironment) {
-            return null
         }
         val nameBit = DeclarativeEnvironment.slotNameBit(name)
         var current: Environment? = lexical

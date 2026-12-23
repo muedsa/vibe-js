@@ -13,27 +13,28 @@ import com.muedsa.js.runtime.value.PropertyKey
  */
 class GlobalObject : JSObject(prototype = null) {
     // 只缓存当前全局对象实际持有的描述符。按名字直接定位，碰撞时重新查表，不持有 AST。
-    private class Entry(var key: PropertyKey.Str, var descriptor: PropertyDescriptor)
+    private class Entry(var name: String, var descriptor: PropertyDescriptor)
 
     private var entries: Array<Entry?>? = null
 
     internal fun identifierProperty(identifier: Identifier): PropertyDescriptor? {
-        val name = identifier.name
         var index = identifier.globalSlot
         if (index < 0) {
-            index = slotFor(name)
+            index = slotFor(identifier.name)
             identifier.globalSlot = index
         }
-        val cache = entries
-        val entry = cache?.get(index)
-        if (entry != null && entry.key.value == name) return entry.descriptor
-        val key = PropertyKey.Str(name)
-        val descriptor = getOwnProperty(key) ?: return null
+        val entry = entries?.get(index)
+        if (entry != null && entry.name == identifier.name) return entry.descriptor
+        return lookupIdentifier(identifier.name, index, entry)
+    }
+
+    private fun lookupIdentifier(name: String, index: Int, entry: Entry?): PropertyDescriptor? {
+        val descriptor = getOwnProperty(PropertyKey.Str(name)) ?: return null
         if (entry == null) {
-            val slots = cache ?: arrayOfNulls<Entry>(CACHE_SIZE).also { entries = it }
-            slots[index] = Entry(key, descriptor)
+            val slots = entries ?: arrayOfNulls<Entry>(CACHE_SIZE).also { entries = it }
+            slots[index] = Entry(name, descriptor)
         } else {
-            entry.key = key
+            entry.name = name
             entry.descriptor = descriptor
         }
         return descriptor
@@ -43,7 +44,7 @@ class GlobalObject : JSObject(prototype = null) {
         val cache = entries ?: return
         if (key is PropertyKey.Str) {
             val index = slotFor(key.value)
-            if (cache[index]?.key == key) cache[index] = null
+            if (cache[index]?.name == key.value) cache[index] = null
         }
     }
 
