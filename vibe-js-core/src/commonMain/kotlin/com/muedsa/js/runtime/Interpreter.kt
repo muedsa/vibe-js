@@ -6670,14 +6670,10 @@ class Interpreter(
         return when (val target = expression.target) {
             is Identifier -> {
                 // 先解析 Reference 的基环境，避免 RHS/访问器删除绑定后写错位置。
-                val binding: Binding?
-                val global: JSValue?
-                run {
-                    val lexical = currentFrame.lexicalEnv
-                    val slot = resolveSlotBinding(target, lexical)
-                    binding = slot?.takeUnless { it.deletable }
-                    global = if (slot == null) getV(lexical, target) else null
-                }
+                // 可删除绑定会遮蔽全局属性，但不能跨右侧求值复用，须交给原环境写回。
+                var binding = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val global = if (binding == null) getV(currentFrame.lexicalEnv, target) else null
+                if (binding?.deletable == true) binding = null
                 val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
                 when {
                     operator == "=" -> {
@@ -7715,15 +7711,10 @@ class Interpreter(
         val delta = if (expression.operator == "++") 1.0 else -1.0
         return when (val target = expression.target) {
             is Identifier -> {
-                val binding: Binding?
-                val global: JSValue?
-                // 让查找时的环境和槽位在首个挂起点前离开作用域，避免协程额外保存两个引用。
-                run {
-                    val lexical = currentFrame.lexicalEnv
-                    val slot = resolveSlotBinding(target, lexical)
-                    binding = slot?.takeUnless { it.deletable }
-                    global = if (slot == null) getV(lexical, target) else null
-                }
+                // 只保留一个绑定引用，避免协程保存临时查找结果。可删除绑定仍走环境路径。
+                var binding = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val global = if (binding == null) getV(currentFrame.lexicalEnv, target) else null
+                if (binding?.deletable == true) binding = null
                 val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
                 val oldValue = readImmediateTarget(target, binding, global)
                     ?: readIdentifierReference(owner, target.name)
