@@ -2,6 +2,7 @@ package com.muedsa.js.builtins
 
 import com.muedsa.js.runtime.BuiltinRegistry
 import com.muedsa.js.runtime.Interpreter
+import com.muedsa.js.runtime.value.CollectionCursor
 import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSBoolean
 import com.muedsa.js.runtime.value.JSMap
@@ -115,7 +116,7 @@ object MapBuiltins {
             key = PropertyKey.Str("delete"),
             value = BuiltinHelpers.method(intrinsics, "delete", 1) { interpreter, thisValue, args ->
                 val map = requireMap(interpreter, thisValue, "Map.prototype.delete")
-                JSBoolean.getJsBoolean(map.deleteEntry(args.getOrElse(0) { JSUndefined }))
+                JSBoolean.getJsBoolean(map.deleteEntry(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() })
             },
         )
         mapPrototype.defineDataProperty(
@@ -172,27 +173,10 @@ object MapBuiltins {
                     interpreter.typeError("Map.prototype.forEach requires a function")
                 }
                 val thisArg = args.getOrNull(1) ?: JSUndefined
-                // 实时遍历：新增条目追加可被访问，墓碑跳过；重删重加的键作为新记录访问。
-                // 遍历期间禁止压缩存储，否则物理下标重排会让游标读到错误的条目。
-                map.beginIteration()
-                try {
-                    var index = map.iterationStartIndex
-                    while (index < map.iterationEndIndex) {
-                        // 回调可能清空并重新填充集合；跳过已被物理回收的旧逻辑区间。
-                        interpreter.checkExecution()
-                        index = maxOf(index, map.iterationStartIndex)
-                        val entry = map.entryAtIterationIndex(index)
-                        index++
-                        if (entry != null) {
-                            interpreter.callFunction(
-                                callback,
-                                thisArg,
-                                listOf(entry.second, entry.first, map),
-                            )
-                        }
-                    }
-                } finally {
-                    map.endIteration()
+                val cursor = CollectionCursor()
+                while (true) {
+                    val entry = map.nextEntry(cursor) { interpreter.checkExecution() } ?: break
+                    interpreter.callFunction(callback, thisArg, listOf(entry.second, entry.first, map))
                 }
                 JSUndefined
             },
@@ -204,33 +188,11 @@ object MapBuiltins {
         ) {
             val method = BuiltinHelpers.method(intrinsics, name, 0) { interpreter, thisValue, _ ->
                 val map = requireMap(interpreter, thisValue, "Map.prototype.$name")
-                var index = map.iterationStartIndex
-                // 迭代器在首次 next 时才登记，避免"只创建不消费"的迭代器长期阻止压缩；
-                // 耗尽时注销并触发一次墓碑回收。
-                var started = false
-                var finished = false
-                fun finish() {
-                    if (!finished) {
-                        finished = true
-                        map.endIteration()
-                    }
-                }
+                val cursor = CollectionCursor()
                 IteratorBuiltins.createIteratorWithNext(intrinsics, intrinsics.mapIteratorPrototype) { inner, _, _ ->
-                    // 每次 next 至少跳过墓碑并读取一个条目；长迭代需要协作检查点。
-                    inner.checkExecution()
-                    if (!started) {
-                        started = true
-                        map.beginIteration()
-                    }
-                    // 实时遍历：跳过墓碑，迭代期间追加的条目会被访问
-                    index = maxOf(index, map.iterationStartIndex)
-                    var entry: Pair<JSValue, JSValue>? = null
-                    while (index < map.iterationEndIndex && entry == null) {
-                        entry = map.entryAtIterationIndex(index)
-                        index++
-                    }
+                    val entry = map.nextEntry(cursor) { inner.checkExecution() }
                     if (entry == null) {
-                        finish()
+                        inner.checkExecution()
                         return@createIteratorWithNext null
                     }
                     val result = JSObject(prototype = intrinsics.objectPrototype)

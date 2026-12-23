@@ -3,6 +3,7 @@ package com.muedsa.js.builtins
 import com.muedsa.js.runtime.BuiltinRegistry
 import com.muedsa.js.runtime.value.JSObject
 import com.muedsa.js.runtime.Interpreter
+import com.muedsa.js.runtime.value.CollectionCursor
 import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSBoolean
 import com.muedsa.js.runtime.value.JSNull
@@ -99,7 +100,7 @@ object SetBuiltins {
             key = PropertyKey.Str("delete"),
             value = BuiltinHelpers.method(intrinsics, "delete", 1) { interpreter, thisValue, args ->
                 val set = requireSet(interpreter, thisValue, "Set.prototype.delete")
-                JSBoolean.getJsBoolean(set.deleteValue(args.getOrElse(0) { JSUndefined }))
+                JSBoolean.getJsBoolean(set.deleteValue(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() })
             },
         )
         setPrototype.defineDataProperty(
@@ -118,23 +119,10 @@ object SetBuiltins {
                     interpreter.typeError("Set.prototype.forEach requires a function")
                 }
                 val thisArg = args.getOrNull(1) ?: JSUndefined
-                // 实时遍历：新增值追加可被访问，墓碑跳过；重删重加的值作为新记录访问。
-                // 遍历期间禁止压缩存储，否则物理下标重排会让游标读到错误的值。
-                set.beginIteration()
-                try {
-                    var index = set.iterationStartIndex
-                    while (index < set.iterationEndIndex) {
-                        // 嵌套回调也可 clear；每次恢复都依据最新逻辑起点跳过旧区间。
-                        interpreter.checkExecution()
-                        index = maxOf(index, set.iterationStartIndex)
-                        val value = set.valueAtIterationIndex(index)
-                        index++
-                        if (value != null) {
-                            interpreter.callFunction(callback, thisArg, listOf(value, value, set))
-                        }
-                    }
-                } finally {
-                    set.endIteration()
+                val cursor = CollectionCursor()
+                while (true) {
+                    val element = set.nextValue(cursor) { interpreter.checkExecution() } ?: break
+                    interpreter.callFunction(callback, thisArg, listOf(element, element, set))
                 }
                 JSUndefined
             },
@@ -146,32 +134,11 @@ object SetBuiltins {
         ): JSValue {
             val method = BuiltinHelpers.method(intrinsics, name, 0) { interpreter, thisValue, _ ->
                 val set = requireSet(interpreter, thisValue, "Set.prototype.$name")
-                var index = set.iterationStartIndex
-                // 迭代器在首次 next 时才登记；耗尽时注销并触发墓碑回收
-                var started = false
-                var finished = false
-                fun finish() {
-                    if (!finished) {
-                        finished = true
-                        set.endIteration()
-                    }
-                }
+                val cursor = CollectionCursor()
                 IteratorBuiltins.createIteratorWithNext(intrinsics, intrinsics.setIteratorPrototype) { inner, _, _ ->
-                    // 每次 next 至少跳过墓碑并读取一个值；长迭代需要协作检查点。
-                    inner.checkExecution()
-                    if (!started) {
-                        started = true
-                        set.beginIteration()
-                    }
-                    // 实时遍历：跳过墓碑，迭代期间追加的值会被访问
-                    index = maxOf(index, set.iterationStartIndex)
-                    var element: JSValue? = null
-                    while (index < set.iterationEndIndex && element == null) {
-                        element = set.valueAtIterationIndex(index)
-                        index++
-                    }
+                    val element = set.nextValue(cursor) { inner.checkExecution() }
                     if (element == null) {
-                        finish()
+                        inner.checkExecution()
                         return@createIteratorWithNext null
                     }
                     val result = JSObject(prototype = intrinsics.objectPrototype)
@@ -256,9 +223,7 @@ object SetBuiltins {
                     // 接收者更大：从副本中删除参数 keys 命中的值
                     for (value in set.liveValues()) result.addValue(value)
                     iterateSetRecord(interpreter, record) { value ->
-                        result.removeValuesMatching {
-                            interpreter.conversions.sameValueZero(it, value)
-                        }
+                        result.deleteValue(value) { interpreter.checkExecution() }
                         true
                     }
                 }
@@ -275,9 +240,7 @@ object SetBuiltins {
                 iterateSetRecord(interpreter, record) { value ->
                     if (set.containsValue(value)) {
                         // 两边共有：从结果中移除
-                        result.removeValuesMatching {
-                            interpreter.conversions.sameValueZero(it, value)
-                        }
+                        result.deleteValue(value) { interpreter.checkExecution() }
                     } else {
                         result.addValue(value)
                     }
@@ -296,7 +259,7 @@ object SetBuiltins {
                 }
                 var result = true
                 // 规范使用接收者的 SetIterator：has 回调中删除/新增的值按实时迭代语义处理
-                iterateSetValuesLive(set) { value ->
+                iterateSetValuesLive(interpreter, set) { value ->
                     if (!hasInSetLike(interpreter, record, value)) {
                         result = false
                         false
@@ -336,7 +299,7 @@ object SetBuiltins {
                     // 接收者更小：按接收者的实时迭代顺序用 has 过滤；
                     // has 回调中的删除必须立即生效，不能遍历快照
                     var disjoint = true
-                    iterateSetValuesLive(set) { value ->
+                    iterateSetValuesLive(interpreter, set) { value ->
                         if (hasInSetLike(interpreter, record, value)) {
                             disjoint = false
                             false
@@ -371,19 +334,15 @@ object SetBuiltins {
      *
      * @param action 返回 false 时提前结束迭代
      */
-    private suspend fun iterateSetValuesLive(set: JSSet, action: suspend (JSValue) -> Boolean) {
-        set.beginIteration()
-        try {
-            var index = set.iterationStartIndex
-            while (index < set.iterationEndIndex) {
-                // 嵌套 clear 会推进逻辑起点，游标需要跳到新起点
-                index = maxOf(index, set.iterationStartIndex)
-                val value = set.valueAtIterationIndex(index)
-                index++
-                if (value != null && !action(value)) return
-            }
-        } finally {
-            set.endIteration()
+    private suspend fun iterateSetValuesLive(
+        interpreter: Interpreter,
+        set: JSSet,
+        action: suspend (JSValue) -> Boolean,
+    ) {
+        val cursor = CollectionCursor()
+        while (true) {
+            val value = set.nextValue(cursor) { interpreter.checkExecution() } ?: return
+            if (!action(value)) return
         }
     }
 

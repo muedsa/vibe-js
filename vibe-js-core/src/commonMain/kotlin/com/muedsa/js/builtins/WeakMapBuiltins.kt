@@ -98,7 +98,7 @@ object WeakMapBuiltins {
                 val map = thisValue as? JSWeakMap
                     ?: interpreter.typeError("WeakMap.prototype.delete requires that 'this' be a WeakMap")
                 com.muedsa.js.runtime.value.JSBoolean.getJsBoolean(
-                    map.deleteEntry(args.getOrElse(0) { JSUndefined })
+                    map.deleteEntry(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() }
                 )
             },
         )
