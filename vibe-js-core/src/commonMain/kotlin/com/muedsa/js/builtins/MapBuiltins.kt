@@ -116,7 +116,8 @@ object MapBuiltins {
             key = PropertyKey.Str("delete"),
             value = BuiltinHelpers.method(intrinsics, "delete", 1) { interpreter, thisValue, args ->
                 val map = requireMap(interpreter, thisValue, "Map.prototype.delete")
-                JSBoolean.getJsBoolean(map.deleteEntry(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() })
+                val key = args.getOrElse(0) { JSUndefined }
+                JSBoolean.getJsBoolean(map.deleteEntry(key) { interpreter.checkExecutionInline() })
             },
         )
         mapPrototype.defineDataProperty(
@@ -175,7 +176,7 @@ object MapBuiltins {
                 val thisArg = args.getOrNull(1) ?: JSUndefined
                 val cursor = CollectionCursor()
                 while (true) {
-                    val entry = map.nextEntry(cursor) { interpreter.checkExecution() } ?: break
+                    val entry = map.nextEntry(cursor) { interpreter.checkExecutionInline() } ?: break
                     interpreter.callFunction(callback, thisArg, listOf(entry.second, entry.first, map))
                 }
                 JSUndefined
@@ -190,9 +191,9 @@ object MapBuiltins {
                 val map = requireMap(interpreter, thisValue, "Map.prototype.$name")
                 val cursor = CollectionCursor()
                 IteratorBuiltins.createIteratorWithNext(intrinsics, intrinsics.mapIteratorPrototype) { inner, _, _ ->
-                    val entry = map.nextEntry(cursor) { inner.checkExecution() }
+                    val entry = map.nextEntry(cursor) { inner.checkExecutionInline() }
                     if (entry == null) {
-                        inner.checkExecution()
+                        inner.checkExecutionInline()
                         return@createIteratorWithNext null
                     }
                     val result = JSObject(prototype = intrinsics.objectPrototype)

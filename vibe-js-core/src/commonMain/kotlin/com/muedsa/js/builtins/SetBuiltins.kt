@@ -100,7 +100,8 @@ object SetBuiltins {
             key = PropertyKey.Str("delete"),
             value = BuiltinHelpers.method(intrinsics, "delete", 1) { interpreter, thisValue, args ->
                 val set = requireSet(interpreter, thisValue, "Set.prototype.delete")
-                JSBoolean.getJsBoolean(set.deleteValue(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() })
+                val value = args.getOrElse(0) { JSUndefined }
+                JSBoolean.getJsBoolean(set.deleteValue(value) { interpreter.checkExecutionInline() })
             },
         )
         setPrototype.defineDataProperty(
@@ -121,7 +122,7 @@ object SetBuiltins {
                 val thisArg = args.getOrNull(1) ?: JSUndefined
                 val cursor = CollectionCursor()
                 while (true) {
-                    val element = set.nextValue(cursor) { interpreter.checkExecution() } ?: break
+                    val element = set.nextValue(cursor) { interpreter.checkExecutionInline() } ?: break
                     interpreter.callFunction(callback, thisArg, listOf(element, element, set))
                 }
                 JSUndefined
@@ -136,9 +137,9 @@ object SetBuiltins {
                 val set = requireSet(interpreter, thisValue, "Set.prototype.$name")
                 val cursor = CollectionCursor()
                 IteratorBuiltins.createIteratorWithNext(intrinsics, intrinsics.setIteratorPrototype) { inner, _, _ ->
-                    val element = set.nextValue(cursor) { inner.checkExecution() }
+                    val element = set.nextValue(cursor) { inner.checkExecutionInline() }
                     if (element == null) {
-                        inner.checkExecution()
+                        inner.checkExecutionInline()
                         return@createIteratorWithNext null
                     }
                     val result = JSObject(prototype = intrinsics.objectPrototype)
@@ -223,7 +224,7 @@ object SetBuiltins {
                     // 接收者更大：从副本中删除参数 keys 命中的值
                     for (value in set.liveValues()) result.addValue(value)
                     iterateSetRecord(interpreter, record) { value ->
-                        result.deleteValue(value) { interpreter.checkExecution() }
+                        result.deleteValue(value) { interpreter.checkExecutionInline() }
                         true
                     }
                 }
@@ -240,7 +241,7 @@ object SetBuiltins {
                 iterateSetRecord(interpreter, record) { value ->
                     if (set.containsValue(value)) {
                         // 两边共有：从结果中移除
-                        result.deleteValue(value) { interpreter.checkExecution() }
+                        result.deleteValue(value) { interpreter.checkExecutionInline() }
                     } else {
                         result.addValue(value)
                     }
@@ -341,7 +342,7 @@ object SetBuiltins {
     ) {
         val cursor = CollectionCursor()
         while (true) {
-            val value = set.nextValue(cursor) { interpreter.checkExecution() } ?: return
+            val value = set.nextValue(cursor) { interpreter.checkExecutionInline() } ?: return
             if (!action(value)) return
         }
     }

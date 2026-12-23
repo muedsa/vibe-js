@@ -76,7 +76,8 @@ object WeakSetBuiltins {
             value = BuiltinHelpers.method(intrinsics, "delete", 1) { interpreter, thisValue, args ->
                 val set = thisValue as? JSWeakSet
                     ?: interpreter.typeError("WeakSet.prototype.delete requires that 'this' be a WeakSet")
-                JSBoolean.getJsBoolean(set.deleteValue(args.getOrElse(0) { JSUndefined }) { interpreter.checkExecution() })
+                val value = args.getOrElse(0) { JSUndefined }
+                JSBoolean.getJsBoolean(set.deleteValue(value) { interpreter.checkExecutionInline() })
             },
         )
 

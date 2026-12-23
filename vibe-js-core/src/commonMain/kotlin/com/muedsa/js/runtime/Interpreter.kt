@@ -282,8 +282,8 @@ class Interpreter(
     /** 内建长循环也使用同一检查点，统一消费预算并保持协作式取消语义。 */
     internal suspend fun checkExecution() = checkExecutionInline()
 
-    // 在同步求值分支内联检查，避免仅为读取当前协程上下文而保存整个表达式的续体。
-    private suspend inline fun checkExecutionInline() {
+    // 同步求值和集合扫描内联此检查，避免仅为读取协程上下文而保存表达式或临时表。
+    internal suspend inline fun checkExecutionInline() {
         if (--stepsUntilCancellationCheck == 0) {
             // 先复位再检查：取消退出后同一个解释器仍可以执行后续脚本。
             stepsUntilCancellationCheck = 1024
