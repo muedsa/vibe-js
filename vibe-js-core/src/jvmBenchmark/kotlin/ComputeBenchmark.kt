@@ -54,6 +54,9 @@ open class ComputeBenchmark {
     private lateinit var localReads: Program
     private lateinit var localUpdate: Program
     private lateinit var globalUpdate: Program
+    private lateinit var globalRead: Program
+    private lateinit var globalWrite: Program
+    private lateinit var globalCompoundAssignment: Program
     private lateinit var compoundAssignment: Program
     private lateinit var arrayRead: Program
     private lateinit var localArrayRead: Program
@@ -216,6 +219,40 @@ open class ComputeBenchmark {
             value;
             """.trimIndent(),
         )
+        // 顶层 var 使用全局对象环境，与函数内的局部读取和复合赋值区分开。
+        @Language("JavaScript")
+        val globalReadSource = """
+            var a = 1;
+            var b = 2;
+            var c = 3;
+            var d = 4;
+            var total = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              total = total + a + b + c + d;
+            }
+            total;
+        """.trimIndent()
+        globalRead = engine.parse(globalReadSource)
+        @Language("JavaScript")
+        val globalWriteSource = """
+            var first = 0;
+            var second = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              first = index;
+              second = index;
+            }
+            first + second;
+        """.trimIndent()
+        globalWrite = engine.parse(globalWriteSource)
+        @Language("JavaScript")
+        val globalCompoundSource = """
+            var total = 0;
+            for (var index = 0; index < $ITERATIONS; index++) {
+              total += index;
+            }
+            total;
+        """.trimIndent()
+        globalCompoundAssignment = engine.parse(globalCompoundSource)
         compoundAssignment = engine.parse(
             """
             (function () {
@@ -391,6 +428,15 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun globalUpdateLoop(): Double = run(globalUpdate)
+
+    @Benchmark
+    open fun globalReadLoop(): Double = run(globalRead)
+
+    @Benchmark
+    open fun globalWriteLoop(): Double = run(globalWrite)
+
+    @Benchmark
+    open fun globalCompoundAssignmentLoop(): Double = run(globalCompoundAssignment)
 
     @Benchmark
     open fun compoundAssignmentLoop(): Double = run(compoundAssignment)

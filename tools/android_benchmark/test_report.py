@@ -55,6 +55,17 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["identifiers"]))
 
+    def test_globals_keep_original_identifier_plan_and_scale_by_iterations(self):
+        spec = manifest(2)
+        spec["iterations"] = 50000
+        plan = list(schedule(spec, 1, ["identifiers", "globals"]))
+        self.assertEqual(plan[2], "aa 1 0 1 globals globalReadLoop:1:500000 globalWriteLoop:1:99998 "
+                                  "globalCompoundAssignmentLoop:1:1249975000")
+        del spec["harnesses"]["globals"]
+        self.assertEqual(list(schedule(spec, 1, ["identifiers"])), [s for s in plan if " identifiers " in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["globals"]))
+
     def test_closure_batch_is_independent_of_the_original_object_cases(self):
         spec = manifest(2)
         plan = list(schedule(spec, 1, ["objects", "closures"]))
