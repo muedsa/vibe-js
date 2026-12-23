@@ -55,16 +55,26 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 标识符与闭包
 
-**2026-12-22 · `4d43c80` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-23 · `84e16ce` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-数据取自[标识符缓存与闭包查找对照](performance/2026-12-22-identifier-cache.md)。`identifiers` 每个进程预热 20 批、采样 12 批，每批执行一次 20,000 轮循环。`closures` 独立复测预热 30 批、采样 16 批，每批调用 32 次。每场景取候选版 6 个对照进程，耗时和分配按批折算到每次调用，GC 按调用取平均值。
+数据取自[全局标识符缓存复测](performance/2026-12-23-global-identifier-cache.md#复测绝对值)。每次调用循环 20,000 轮，每个场景取候选版 6 个对照进程。`globals` 每进程预热 10 批、采样 8 批，`identifiers` 预热 20 批、采样 12 批。按批次折算到每次调用，耗时和分配取中位数，GC 取均值。每批调用多次时，P95 描述批均值。
+
+| 基准组 | 场景 | 每批调用数 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `globals` | 全局变量读取 | 2 | 63.2924 | 70.4338 | 18.75781 | 0.72917 | 12.2292 |
+| `globals` | 全局变量写入 | 2 | 47.0501 | 53.7339 | 15.55469 | 0.60417 | 9.3333 |
+| `globals` | 全局变量复合赋值 | 3 | 42.0228 | 44.9891 | 12.34896 | 0.49306 | 8.6042 |
+| `identifiers` | 局部变量读取 | 1 | 66.4647 | 73.4822 | 18.76562 | 0.75000 | 11.6806 |
+| `identifiers` | 局部变量自增 | 1 | 33.8568 | 44.1320 | 11.71875 | 0.43056 | 6.8472 |
+| `identifiers` | 局部变量复合赋值 | 1 | 41.5217 | 55.4795 | 12.34375 | 0.48611 | 7.6528 |
+| `identifiers` | 全局变量自增 | 1 | 34.7551 | 45.5042 | 11.71875 | 0.45833 | 8.1667 |
+
+全局写入和自增两轮各有 12/12 组更快，加长预热后的配对耗时分别下降 5.72% 和 9.93%。全局读取和局部自增的配对耗时变化在同轮 A/A 波动内，两轮 P95 均偏高。[存活检查](performance/2026-12-23-global-identifier-cache.md#对象存活检查)中，保留程序时，三组已删除的 1 MiB 缓冲区和一组旧全局对象各自从 8/8 存活降至 0/8。
+
+**闭包查找沿用 2026-12-22 的 `4d43c80`。** [上次标识符与闭包对照](performance/2026-12-22-identifier-cache.md)中的 `closures` 每进程预热 30 批、采样 16 批，每批调用 32 次。本轮没有重测闭包。
 
 | 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
 |---|---:|---:|---:|---:|---:|
-| 局部变量读取 | 67.2439 | 73.4109 | 18.76562 | 0.76389 | 11.1667 |
-| 局部变量自增 | 35.1205 | 48.1367 | 11.71875 | 0.50000 | 7.5972 |
-| 局部变量复合赋值 | 45.8658 | 56.2062 | 12.35156 | 0.50000 | 7.6389 |
-| 全局变量自增 | 38.7556 | 44.9077 | 12.32812 | 0.48611 | 6.9722 |
 | 闭包变量查找 | 3.4868 | 3.7265 | 0.78662 | 0.03092 | 0.4274 |
 
 单独检查对象存活时，五组局部变量场景中仍可达的 1 MiB 缓冲区从 40 个降到 0 个。两轮闭包对照中，最终版比原版少分配约 5.54%，但 12 组配对有 8 组略慢。闭包 P95 描述批均值，不能与 `objects` 组每批 4 次的结果直接比较。
@@ -155,6 +165,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，循环次数由 `--iterations` 指定 |
 | [`identifiers`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部变量读取、自增、复合赋值、全局变量自增 | 各 1 | 与 `compute` 共用源码和 `--iterations`，独立启动进程 |
+| [`globals`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 全局变量读取、写入、复合赋值 | 20,000 轮时为 2、2、3 | 复用顶层 `var` 脚本的 AST。按 `--iterations` 调整每批调用数，读写各至少 40,000 轮，复合赋值至少 50,000 轮，逐次核对结果 |
 | [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
@@ -239,6 +250,16 @@ $dex = Read-Host '输入构建目录'
 $target = Read-Host '输入已信任的 SSH 目标 user@host'
 python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites members --warmup 30 --samples 16 --cycles 1
 python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites compute --warmup 16 --samples 12 --cycles 1
+```
+
+复测[全局标识符缓存](performance/2026-12-23-global-identifier-cache.md#复现与核对)时，使用含 `a797363` 的场景清单和 `eb24b96` 的报告工具。以下命令分别复现两组加长预热后的对照。首轮 `globals` 改用 `--warmup 6 --samples 6`，`identifiers` 改用 `--warmup 10 --samples 12`。每批两次调用的 `identifiers` 补测使用独立工具副本。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 5f44ed9 84e16ce --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites identifiers --warmup 20 --samples 12 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites globals --warmup 10 --samples 8 --cycles 1
 ```
 
 复测[标识符缓存与闭包查找](performance/2026-12-22-identifier-cache.md#复现与核对)时，`identifiers` 从 `39a2839` 起可用，`closures` 从 `416d3c0` 起可用。以下命令在当前工具下分别构建两版和三版对照。要核对历史测试包摘要，按记录使用对应版本的工具。
@@ -330,6 +351,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-23](performance/2026-12-23-global-identifier-cache.md) | 小米 9 SE，ARM64 ART | 全局标识符缓存随全局对象释放，核对已删除的属性值、旧引擎、全局读写和局部变量开销 |
 | [2026-12-23](performance/2026-12-23-template-cache.md) | 小米 9 SE，ARM64 ART | 标签模板随内部代码释放，验证跨引擎对象身份、历史站点对查找耗时的影响和普通解析路径 |
 | [2026-12-22](performance/2026-12-22-member-cache.md) | 小米 9 SE，ARM64 ART | 成员缓存解除临时对象引用，比较固定读写、交替读写和计算负载，记录读取回退风险 |
 | [2026-12-22](performance/2026-12-22-identifier-cache.md) | 小米 9 SE，ARM64 ART | 标识符缓存解除局部环境引用，核对对象存活、计算分配与三版闭包查找耗时 |
