@@ -9,7 +9,7 @@ from itertools import combinations
 from pathlib import Path
 from statistics import mean, median
 
-from workloads import schedule, select
+from workloads import SOURCES, schedule, select
 
 METRICS = ("ns", "bytes", "gc", "gc_ms", "blocking_gc", "blocking_ms", "result")
 
@@ -108,7 +108,7 @@ def summary(folder):
     suites = config.get("suites", ["compute"])
     jobs = select(config["manifest"], suites)
     iterations = config["manifest"]["iterations"]
-    scaled = "、".join(s for s in suites if s in ("compute", "identifiers"))
+    scaled = "、".join(s for s in suites if SOURCES[s] == SOURCES["compute"])
     compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
 
     def temperatures(sensor):

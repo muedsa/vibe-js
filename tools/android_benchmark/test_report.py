@@ -157,9 +157,10 @@ class ReportTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.prepare_log()
 
-    def prepare_log(self, versions=1):
+    def prepare_log(self, versions=1, suites=None):
         spec = manifest(versions)
-        suites = ["async", "lifecycle"]
+        if suites is None:
+            suites = ["async", "lifecycle"]
         plan = list(schedule(spec, 1, suites))
         self.config = dict(manifest=spec, cpu=7, cycles=1, warmup=1, samples=3, suites=suites, plan=plan)
         battery = 'BATTERY {"percentage":80,"plugged":"UNPLUGGED"}'
@@ -192,6 +193,15 @@ class ReportTest(unittest.TestCase):
             pairs = list(csv.DictReader(file))
         self.assertEqual(len(pairs), 6 * 6)
         self.assertTrue(all(float(pair["aa_abs_pct"]) == 0 for pair in pairs))
+
+    def test_global_batches_report_iterations_per_call(self):
+        self.prepare_log(suites=["globals", "async"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("globals 组每次调用循环 20000 次", result)
+        self.assertNotIn("async 组每次调用循环", result)
+        self.assertIn("全局变量读取 | 36 | 2 | 2.0000 | 3.0000 | 1.00000", result)
+        self.assertIn("全局变量复合赋值 | 36 | 3 | 2.0000 | 3.0000 | 1.00000", result)
 
     def test_compare_versions_by_slot_even_when_order_reverses(self):
         self.prepare_log(2)
