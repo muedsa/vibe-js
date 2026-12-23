@@ -1,8 +1,19 @@
-# 后续路线（未完成工作）
+# 后续路线与性能优化计划
 
-> 一致性基线更新于 2026-11-19。[性能观测方法](PERFORMANCE.md)更新于 2026-12-18。
->
-> 本文只列**尚未完成**的工作。已实现能力只作为后续工作的依赖与不可破坏契约出现，不逐项重复。
+**2026-12-23 · 下一项为 P3.5.4 全局标识符缓存。** 先验证两处内存增长问题，再分别测量数值读写、函数调用和表达式求值的成本，最后用相同的混合负载核对累计收益。
+
+| 顺序 | 优先级 | 目标 | 现有证据与下一步 |
+|---|---|---|---|
+| [P3.5.4 全局标识符缓存](#p354-全局标识符缓存) | 极高 | 让旧全局对象和已删除的属性值可回收 | JVM 已复现，先在 Android 上核对对象存活，再比较全局读写耗时 |
+| [P3.6 Map 与 Set 存储压缩](#p36-map-与-set-存储压缩) | 极高 | 限制迭代中断后的空槽增长 | JVM 已复现，补测长时间增删、恢复遍历和普通操作 |
+| [P3.7 TypedArray 数值运算](#p37-typedarray-数值运算) | 高 | 降低逐元素读写成本 | 分开测量纯位运算、索引读取和写入 |
+| [P3.8 普通函数调用](#p38-普通函数调用) | 高 | 降低小函数的调用成本 | 按参数数量和调用方式拆分现有基准 |
+| [P3.9 表达式求值](#p39-表达式求值) | 高 | 减少数值包装和协程续体开销 | 先定位热点，再逐项验证耗时、分配和 P95 |
+| [P4.0 综合负载验证](#34-p40-综合负载验证) | 高 | 核对多项改动叠加后的实际效果 | 用同一版基准对照起点与最终保留的引擎提交 |
+
+各项独立验证，按[真机验收与取舍](#53-s52-真机验收与取舍)决定是否保留。阶段号表示实验顺序，不对应发布版本。[性能基线与历史记录](PERFORMANCE.md)和[一致性基线](CONFORMANCE.md)分别维护实测结果。
+
+> 下文的一致性快照截至 2026-11-19。已实现能力作为后续工作的依赖与不可破坏契约保留。
 >
 > **2026-11-11 调整：模块阶段 0–9 已作为实验性实现完成**（Parser 静态表与导入属性、Provider API、内部图加载、静态链接、ModuleEnvironment、namespace、`import.meta`/`import.meta.resolve`、动态 `import()`、`Engine.runModule`、同步求值，以及错误定位/预算/取消/失败恢复加固）。API 需要 `@ExperimentalModuleApi` opt-in，不承诺正式版兼容性。模块文件/URL 加载器仍无计划；核心继续不引入平台文件/URL IO。TLA 与 Test262 module TLA 子集已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md)。
 >
@@ -54,7 +65,8 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **观测** | `S5.2` | 只做性能复测，B2 仍无计划 |
+| **运行时优化** | P3.5.4 → P3.6 → P3.7 → P3.8 → P3.9 → P4.0 | 先处理对象滞留与集合存储，再优化执行速度，最后验证累计收益 |
+| **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
 
@@ -70,16 +82,71 @@
 
 ## 3. 推进列表
 
-> `DOC-1`、`MOD-1`、`MOD-2`、首轮 `S6.2` 与 `S2.2` 四批已经完成，记录见 §12；下表只保留仍需持续执行的项。
+### 3.1 例行维护与复测
+
+`DOC-1`、`MOD-1`、`MOD-2`、首轮 `S6.2` 与 `S2.2` 四批已经完成，记录见 §12。下表列出持续执行的维护和复测任务。
 
 | 排位 | 编号 | 任务 | 优先级 | 人日 | 触发条件 | 验收摘要 |
 |---:|---|---|---|---:|---|---|
 | 0 | `S6.2` | 门禁维护 | P0（维护） | 1–2 / 批 | 核心、语料、依赖变更后 | parser/Test262/真实库/差分 strict 全绿；allowlist 可审计 |
 | 1 | `ES2016+` | 后 ES2015 语言特性基线 | P0 | 2–4 / 批 | 新版本特性/覆盖批次 | `test262Es2016PlusConformance` 持续扩展；strict 全绿；缺口逐条可审计 |
 | 2 | `S2.2-B5` | 运行时边界覆盖 | P1 | 2–4 | 下一批覆盖扩展 | 新增 5–10 条无 DOM 边界用例，或 3–5 个有新增特性的 UMD 库；strict 全绿 |
-| 3 | `S5.2` | 性能复测（只观测） | P2（观测） | 1–2 / 次 | 重大运行时改动、性能反馈 | 在 Android 真机上测量噪声、对比提交并复核结果，按需补充 JVM 观测 |
+| 3 | `S5.2` | 性能复测 | P2（观测） | 1–2 / 次 | 性能实验、重大运行时改动、性能反馈 | 在 Android 真机上测量噪声、对比提交并复核结果，按需补充 JVM 观测 |
 
-> `S5.2` 不产生 B2 排期；`B2` 仍为无计划。
+### 3.2 内存滞留与集合存储
+
+前几轮已分别处理[局部标识符](performance/2026-12-22-identifier-cache.md)、[成员读写](performance/2026-12-22-member-cache.md)和[标签模板](performance/2026-12-23-template-cache.md)的缓存。以下两项在 `2badd94` 对应的引擎 `7cf765c` 上用桌面 JVM 探针复现，**尚未在 Android 真机验证**。存活计数和槽位数用于定位问题，不能直接换算成峰值堆或常驻内存。
+
+#### P3.5.4 全局标识符缓存
+
+[标识符节点](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/ast/Expressions.kt)的 `globalReadCache` 和 `globalWriteCache` 通过[解释器](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/Interpreter.kt)保存全局对象及属性描述符。版本检查能阻止读取旧值，但只要程序还被保留，失效的描述符仍可能引用已删除的属性值。
+
+| JVM 对照 | 请求 GC 后的观察 |
+|---|---|
+| 同一引擎中用 8 份不同源码读取 `payload`，每次读取后删除该全局属性 | 解析缓存容量为 16 时，8 个 1 MiB 缓冲区全部存活。淘汰相关程序后为 0/8。关闭缓存或改读 `this.payload` 时均为 0/8 |
+| 分别保留 8 份预解析程序，删除属性、关闭各自的引擎并释放引擎引用 | 全局标识符读取和写入两组各有 8/8 个缓冲区存活。释放程序后均为 0/8 |
+| 仅保留读取 `Math` 的预解析程序 | 关闭引擎后仍可达 8/8 个全局对象。释放程序后为 0/8 |
+
+1. 在[全局环境](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/GlobalEnvironmentCacheRegressionTest.kt)与[标识符更新](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/IdentifierUpdateCacheRegressionTest.kt)用例基础上，检查同一程序跨引擎执行、词法遮蔽、`with`、属性删除与重建、访问器、只读属性及赋值右侧重定义。
+2. 优先让 AST 只记录不指向运行时对象的查找提示。若全局读写出现稳定回退，再比较引擎内有容量限制、失效时释放旧引用的缓存。
+3. 在独立的 ART 进程复核上表。保留程序时，已删除的值和已释放引擎的全局对象应可回收，显式保留的值应仍可用。计时另跑 `identifiers` 的全局自增，补充全局读取、写入和复合赋值，检查局部变量路径是否回退。
+
+#### P3.6 Map 与 Set 存储压缩
+
+[JSMap](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/value/JSMap.kt) 和 [JSSet](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/value/JSSet.kt) 在迭代器首次 `next()` 时登记，耗尽后注销。迭代器中途丢弃后，活跃计数可能一直阻止压缩。删除条目会清除键值引用，留下空槽。
+
+JVM 探针保留一个有效条目，另做 10,000 轮插入后删除。两种集合的 `storageSize()` 在普通增删和完整迭代后均为 56。只调用一次 `next()` 就丢弃迭代器，或 `for...of` 首轮即 `break` 时，均为 10,001。
+
+1. 评估稳定的插入序号与可重定位的游标，解除压缩对迭代器耗尽的依赖。扩展[集合存储测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/CollectionStorageTest.kt)，让多个暂停的迭代器在压缩后恢复遍历，检查 `clear()`、删除重加、遍历中追加、`forEach` 重入和耗尽后再次调用 `next()`。
+2. 在不同增删轮数下记录有效条目数、槽位数与后续完整遍历耗时。固定有效条目数时，空槽数不应随操作次数线性增长。同步复测普通查找和增删，保持 `size` 为 O(1)，查找和增删均摊 O(1)。长扫描与压缩要响应执行预算和取消。
+
+### 3.3 解释器执行速度
+
+[上次计算组复测](performance/2026-12-22-member-cache.md#计算组复测)中，TypedArray 位运算两轮分配都下降，耗时改善只出现在首轮。函数调用也未见稳定提速，局部算术 P95 两轮偏高。以下三项先用 [ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 分离成本，再决定具体改动。[Android 场景清单](../tools/android_benchmark/workloads.py)尚未覆盖的用例需另接入真机工具。
+
+#### P3.7 TypedArray 数值运算
+
+用 `compute` 的纯位运算和 TypedArray 位运算作对照，另测 `Uint8Array`、`Uint32Array` 的逐元素读、写与混合循环。定位数值转换、重复边界检查与包装成本。已有的 `typedarray` 组测量整块复制，单独用于回归。
+
+沿用 `getV`、`putV` 与 `Conversions`。保留无效索引的值转换副作用、转换后对分离或缩放缓冲区的检查，以及字符串键、Proxy 和 BigInt 语义。
+
+#### P3.8 普通函数调用
+
+先比较 0、1、2、3 个实参的直接调用，再单测方法调用与展开调用。以[已有的少参数优化](ARCHITECTURE.md#92-执行帧与协程)为起点，分别检查实参容器、调用帧和词法环境的创建成本。现有 `functionCallLoop` 还会读写全局变量，需增加局部变量对照，区分调用成本和全局查找成本。
+
+保留参数求值顺序、`this`、`arguments`、默认参数、直接 `eval` 和严格模式尾调用语义。复测递归和闭包，检查调用深度、异常栈、取消和执行预算。
+
+#### P3.9 表达式求值
+
+对照局部算术、位运算、短路表达式与可挂起操作数，区分数值装箱和协程续体的分配。一次只调整一条高频路径，复测 `compute`、`members` 和 `async`，留意通用求值函数的续体变大或 P95 恶化。
+
+公开执行入口保持 `suspend`。保留负零、NaN、BigInt 混算错误、类型转换顺序、短路行为和异常位置，检查挂起恢复与微任务顺序。
+
+### 3.4 P4.0 综合负载验证
+
+以 `2badd94` 为本轮起点，与最终保留的引擎提交同轮对照。两版共用同一套基准与输入。先在 `mixedLoop` 的计算、对象访问和函数调用基础上补充集合操作，再选取真实 JS 库负载，固定版本、来源 URL 和预期输出。分别测量复用 AST 和从源码执行的路径，注明解析缓存是否命中。
+
+逐场景列出配对耗时、P95、累计分配、GC 及异常。对重复执行的长寿命引擎另查对象存活和集合槽位。若综合结果与单项结论相反，用中间提交定位回退。各轮微基准的百分比不能相加。
 
 ## 4. 里程碑
 
@@ -101,14 +168,12 @@
 - 优先补 Generator / BigInt / TypedArray / Proxy / async 边界；
 - 不通过删除用例或放宽断言换绿。
 
-### M3：性能观测（首轮已完成）
+### M3 运行时性能验证（持续推进）
 
-`S5.2`
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.5.3 标签模板缓存](performance/2026-12-23-template-cache.md)。
+- 本轮逐项复核 P3.5.4 至 P3.9，在 P4.0 汇总保留项的实测效果和回退风险。
 
-- 依据[真机基线和历史记录](PERFORMANCE.md)复测受影响的执行路径。
-- 观测结果用于判断回退和验证收益，B2 仍无计划。
-
-## 5. 任务示例（当前维护/观测项）
+## 5. 维护与验证方法
 
 ### 5.1 S6.2 门禁维护
 
@@ -140,40 +205,20 @@ const _ = globalThis._;
 console.log(JSON.stringify(_.chunk([1, 2, 3, 4], 2))); // [[1,2],[3,4]]
 ```
 
-### 5.3 S5.2 性能复测
+### 5.3 S5.2 真机验收与取舍
 
-1. 按改动[选择真机基准组](PERFORMANCE.md#选择基准组)，覆盖计算、异步执行、对象与环境、引擎生命周期或解析与缓存。涉及模块等尚未覆盖的路径时，另选能直接触发目标行为并校验结果的用例。
-2. 按[真机复测步骤](PERFORMANCE.md#真机复测)固定设备、运行时和负载。先用同一份 DEX 做 A/A，再让各提交交替运行。结合配对差异、分配量和 GC 判读结果。
-3. 复核异常、采样顺序和环境记录。将重要结果整理到 `docs/performance/` 并更新[性能索引](PERFORMANCE.md#历史记录)。工具生成的报告留在本地。
+1. **固定对照。** 每项从已核对的 `main` 提交建立独立实验分支。先写语义回归和可校验输出的基准，分别记录原版、候选版和基准工具的提交。按[场景清单](PERFORMANCE.md#选择基准组)选取目标路径与可能受影响的其他路径。
+2. **验证语义。** 运行对应的核心或宿主测试。值模型、容器和调度改动补跑 JS/Wasm，解析器、运行时语义与语料改动执行相应的 [strict 门禁](CONFORMANCE.md)。保留既有断言、资源限制与取消检查点。
+3. **同机对照。** 在同一台小米 9 SE 上按[真机复测步骤](PERFORMANCE.md#真机复测)固定运行时、批次和负载。先用同一份 DEX 做 A/A，再按 AB、BA 交替运行两版。检查结果、供电、温度、顺序和预热趋势，加长预热后独立复测。主动请求 GC 的存活探针与计时分开运行。
+4. **逐项判断。** 按[配对统计方法](PERFORMANCE.md#如何判断改善或回退)核对耗时中位数、P95、累计分配、GC 次数和耗时。计数异常按工具规则处理，保留失败记录及有效慢样本，作废计划整轮重跑。
 
-下列脚本与引擎创建示例可用于定位其他性能问题，需单独注明测量条件。
+| 观察结果 | 处理 |
+|---|---|
+| 多数配对更快，降幅超过同轮 A/A 波动，复测方向一致 | 仅对验证过的负载报告提速，同时说明分配、GC 和其他路径的变化 |
+| 非预期引用消失，或固定有效条目数下的槽位增长受控 | 可按内存收益单独评估。分别报告对象存活、存储规模和执行成本，不从累计分配推算峰值内存 |
+| 仅有小幅分配下降、耗时方向反复、明显回退或缺少真机结果 | 保留在实验分支，说明不确定性和代价。缺少真机结果时标为未验证 |
 
-```js
-// 属性读取
-const object = { x: 1 };
-let sum = 0;
-for (let i = 0; i < 1_000_000; i += 1) {
-    sum += object.x;
-}
-```
-
-```js
-// 数组循环
-const values = new Array(1_000_000).fill(1);
-let total = 0;
-for (let i = 0; i < values.length; i += 1) {
-    total += values[i];
-}
-```
-
-```kotlin
-// 引擎创建
-repeat(100) {
-    Engine()
-}
-```
-
-桌面 JVM 可通过 `benchmarkEnvironment` 和 `jvmBenchmarkBenchmark` 补充观测。记录 JDK、OS、CPU、内存、GC 和提交号，模块路径可用 `-PbenchmarkFilter=ModuleBenchmark` 单独测量。[历次 JVM 数据](performance/JVM_HISTORY.md)按原有环境保留。
+复核后再决定归档、合入与推送。保留的重要改动按[归档方法](PERFORMANCE.md#归档方法)单独提交有日期的记录，更新索引及可比基线。原始采样、测试包、生成报告和设备连接信息仅留在本地，不提交到仓库。桌面 JVM 用于定位热点，[历次 JVM 数据](performance/JVM_HISTORY.md)按原有环境保留。
 
 ## 6. 无计划：模块后续能力（加载器/TLA）
 
@@ -470,7 +515,7 @@ data class EngineLimits(
 | 项目 | 处理 | 说明 |
 |---|---|---|
 | `M2` 真实弱引用（WeakMap/WeakSet GC 语义） | **无计划** | 当前仍是强引用存储；JVM MVP 参考 12–18 人日 |
-| `B2` 性能优化 | **无计划** | 保留 `S5.2` 复测作为观测，不承诺优化；参考 25–48 人日 |
+| `B2` 原整体性能优化项目 | **无计划** | 本轮仅推进 §3 列出的独立实验。原 `B2` 的 25–48 人日估算不适用于这些实验 |
 | `PKG1.2–1.6` API 契约与发布准备 | **无计划** | explicitApi、Dokka、BCV、CHANGELOG、发布冒烟均不排期；参考 7–13 人日 |
 | Intl | **无计划 / 范围外** | `toLocaleString` 保持简化行为 |
 | 真实 DOM / Web API | **无计划 / 范围外** | fetch、localStorage、document 等由宿主自行提供 |
@@ -545,7 +590,7 @@ python tools/android_benchmark/run.py --help
 4. **维护主线依赖语料稳定**：`S6.2`/`S2.2` 受 Test262/真实库下载与版本影响，报告必须带 commit 与跳过口径。
 5. **R1 不是进程级隔离**：源码/AST/对象/微任务预算覆盖了解释器内主要路径，但不限制宿主阻塞调用、单次内建内部工作与全部内存；Kotlin Regex 快路径也不消耗 `maxRegexSteps`。
 6. **L4.5 宿主子集边界**：TextEncoder/TextDecoder 只支持 UTF-8；structuredClone 不支持函数、Symbol、Proxy、Promise、Generator、WeakMap/WeakSet 与 transfer；URL 不实现 IDNA 与完整 WHATWG 状态机。这些能力只放在 `:vibe-js-host`，核心仍无平台 API。
-7. **S5.2 持续观测**需要保留[历次性能记录](PERFORMANCE.md#历史记录)用于同条件纵向对比。B2 仍无计划。
+7. **性能数据的可比性**取决于同轮对照。保留[历次性能记录](PERFORMANCE.md#历史记录)及其参数，调整批次或脚本后重新测量两版，避免直接比较不同负载的绝对值。
 8. **平台差异**会影响结论。JS/Wasm 使用单线程。文档需标注本地、CI 或历史记录，具体区分 Android 真机、模拟器和桌面 JVM。真机计算基准仅覆盖实际测量的执行路径。
 9. **BigInt 内存上限**：`MAX_RESULT_BITS = 2^24`；大数运算可能触发 RangeError，这是规范允许的实现定义限制。
 10. **WeakMap/WeakSet 仍是强引用**：不能当作长期缓存自动清理机制；M2 无计划。
@@ -569,7 +614,7 @@ python tools/android_benchmark/run.py --help
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | S5.2 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P3.5.4 至 P4.0 实验与 S5.2 复测 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
 | 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
@@ -579,6 +624,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-23 | 整理 P3.5.4 至 P4.0 的实验顺序和真机验收方法。全局缓存滞留与集合空槽增长已在桌面 JVM 复现，待真机验证。 |
 | 2026-12-18 | **S5.2 真机复测** 在小米 9 SE 上完成同版本噪声测量与三版交叉对比，见[解释器分配与协程续体优化](performance/2026-12-18.md)。 |
 | 2026-11-19 | **二次复核修复批次**：修复 F1–F4、Q1–Q2、E1–E7；新增 `FollowupRegressionTest` 与 host 克隆回归；核心 JVM **1254**、JS/Wasm **1238**，host **44**；ES5/ES2015/ES2016+、module/source-phase、parser、差分与真实库全绿 |
 | 2026-11-13 | **source-phase-imports 完整批次**：静态 `import source`、动态 `import.source()`、`AbstractModuleSource`、source binding/re-export、脚本目标动态导入；source-phase **253/253**（475 次执行），module-code **596/596**，language module **817/817** |
