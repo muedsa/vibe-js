@@ -1,5 +1,8 @@
 package com.muedsa.js
 
+import com.muedsa.js.runtime.Engine
+import com.muedsa.js.runtime.EngineLimits
+import com.muedsa.js.runtime.exception.ExecutionLimitException
 import com.muedsa.js.runtime.value.JSMap
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSSet
@@ -7,6 +10,8 @@ import com.muedsa.js.runtime.value.JSString
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -15,8 +20,7 @@ import kotlin.test.assertTrue
  * 覆盖：
  * - SameValueZero 键语义（NaN、-0/+0、对象身份、字符串按值）；
  * - `size` 由有效计数维护，不再依赖遍历计数；
- * - 墓碑在无活跃迭代器时压缩回收；
- * - 活跃迭代器期间禁止压缩，保证实时游标（C1 语义）不被破坏。
+ * - 有无活跃迭代器都能回收空槽，压缩时保持实时游标的访问顺序。
  */
 class CollectionStorageTest {
 
@@ -145,18 +149,203 @@ class CollectionStorageTest {
     }
 
     @Test
-    fun `活跃迭代器期间不压缩以保持游标`() {
-        val map = JSMap(prototype = null)
-        repeat(100) { map.setEntry(JSNumber(it.toDouble()), JSNumber(it.toDouble())) }
+    fun `活跃迭代器期间删除全部条目立即回收槽位并保持游标`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val map = assertIs<JSMap>(runtime.eval("var m = new Map(); m"))
+            repeat(100) { map.setEntry(JSNumber(it.toDouble()), JSNumber(it.toDouble())) }
+            assertEquals(0.0, runtime.evalNumber("var it = m.keys(); it.next().value"))
+            repeat(100) { map.deleteEntry(JSNumber(it.toDouble())) }
+            assertEquals(0, map.storageSize(), "最后一个条目删除后无需等待迭代器耗尽")
+            assertEquals(0, map.liveSize)
+            map.setEntry(JSNumber(42.0), JSNumber.ZERO)
+            assertEquals(42.0, runtime.evalNumber("it.next().value"))
+            map.deleteEntry(JSNumber(42.0))
+            assertTrue(runtime.evalBoolean("it.next().done"))
+            assertEquals(0, map.storageSize(), "迭代结束后应回收墓碑")
+        } finally {
+            runtime.engine.close()
+        }
+    }
 
-        map.beginIteration()
-        repeat(100) { map.deleteEntry(JSNumber(it.toDouble())) }
-        // 迭代未结束时不能重排物理下标，否则游标会读到错误的条目
-        assertEquals(100, map.storageSize(), "迭代期间不应压缩")
-        assertEquals(0, map.liveSize)
+    @Test
+    fun `首次 next 后丢弃或提前退出循环不阻止 Map 和 Set 回收空槽`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            for (mode in listOf("next", "break", "full", "none")) {
+                runtime.engine.registry.defineGlobal("mode", JSString(mode))
+                runtime.eval(
+                    """
+                    var m = new Map([[0, 42]]);
+                    var s = new Set([0]);
+                    for (const collection of [m, s]) {
+                      if (mode === "next") {
+                        collection.keys().next();
+                      } else if (mode !== "none") {
+                        for (const value of collection) {
+                          if (mode === "break") break;
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                )
+                val map = assertIs<JSMap>(runtime.global("m"))
+                val set = assertIs<JSSet>(runtime.global("s"))
+                repeat(10_000) {
+                    val key = JSNumber(it + 1.0)
+                    map.setEntry(key, key)
+                    set.addValue(key)
+                    assertTrue(map.deleteEntry(key))
+                    assertTrue(set.deleteValue(key))
+                    assertTrue(map.storageSize() in 1..65, "Map $mode 第 $it 轮")
+                    assertTrue(set.storageSize() in 1..65, "Set $mode 第 $it 轮")
+                }
+                assertEquals(1, map.liveSize)
+                assertEquals(1, set.liveSize)
+                assertTrue(runtime.evalBoolean("m.get(0) === 42 && s.has(0)"))
+            }
+        } finally {
+            runtime.engine.close()
+        }
+    }
 
-        map.endIteration()
-        assertEquals(0, map.storageSize(), "迭代结束后应回收墓碑")
+    @Test
+    fun `不同位置的游标跨多轮压缩可看到更新与重加且耗尽后不会复活`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            runtime.eval(
+                """
+                var m = new Map();
+                var s = new Set();
+                for (let i = 0; i < 256; i++) {
+                  m.set(i, i);
+                  s.add(i);
+                }
+                var first = m.keys();
+                var later = m.entries();
+                var early = s.values();
+                var late = s.entries();
+                var untouched = m.values();
+                first.next();
+                early.next();
+                for (let i = 0; i < 152; i++) {
+                  later.next();
+                  late.next();
+                }
+                for (let i = 0; i < 256; i++) {
+                  if (i === 1 || i === 150 || i === 152 || i === 255) continue;
+                  m.delete(i);
+                  s.delete(i);
+                }
+                m.set(152, 42);
+                m.set(0, 99);
+                s.add(0);
+                """.trimIndent()
+            )
+            val map = assertIs<JSMap>(runtime.global("m"))
+            val set = assertIs<JSSet>(runtime.global("s"))
+            assertTrue(map.storageSize() <= 69)
+            assertTrue(set.storageSize() <= 69)
+            assertTrue(
+                runtime.evalBoolean(
+                    """
+                    Array.from(first).join() === "1,150,152,255,0" &&
+                      Array.from(early).join() === "1,150,152,255,0" &&
+                      Array.from(later).join() === "152,42,255,255,0,99" &&
+                      Array.from(late).join() === "152,152,255,255,0,0" &&
+                      Array.from(untouched).join() === "1,150,42,255,99"
+                    """.trimIndent()
+                )
+            )
+            assertTrue(
+                runtime.evalBoolean(
+                    """
+                    m.clear();
+                    s.clear();
+                    m.set(3, 4);
+                    s.add(3);
+                    first.next().done && later.next().done && early.next().done && late.next().done
+                    """.trimIndent()
+                )
+            )
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `嵌套 forEach 中压缩和清空后各游标独立访问后续追加的条目`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            assertTrue(
+                runtime.evalBoolean(
+                    """
+                    function visit(c) {
+                      const append = k => c instanceof Map ? c.set(k, k) : c.add(k);
+                      const outer = [];
+                      const inner = [];
+                      for (let i = 0; i < 200; i++) append(i);
+                      const it = c.keys();
+                      it.next();
+                      c.forEach(v => {
+                        outer.push(v);
+                        if (v !== 0) return;
+                        c.forEach(k => {
+                          inner.push(k);
+                          if (k === 0) {
+                            for (let i = 1; i < 199; i++) c.delete(i);
+                            c.delete(0);
+                            append(0);
+                          }
+                          if (k === 199) {
+                            c.clear();
+                            append(9);
+                            append(8);
+                          }
+                        });
+                      });
+                      return outer.join() === "0,9,8" && inner.join() === "0,199,9,8" &&
+                        Array.from(it).join() === "9,8";
+                    }
+                    visit(new Map()) && visit(new Set())
+                    """.trimIndent()
+                )
+            )
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `跳过大量空槽和压缩均检查预算且中止后存储和游标仍然可用`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxSteps = 32))
+        try {
+            val map = assertIs<JSMap>(engine.run("var m = new Map(); m"))
+            val set = assertIs<JSSet>(engine.run("var s = new Set(); s"))
+            engine.run("var mi = m.keys(), si = s.keys();")
+            repeat(8192) {
+                val key = JSNumber(it.toDouble())
+                map.setEntry(key, key)
+                set.addValue(key)
+            }
+            repeat(4096) {
+                val key = JSNumber(it.toDouble())
+                map.deleteEntry(key)
+                set.deleteValue(key)
+            }
+            assertFailsWith<ExecutionLimitException> { engine.run("mi.next()") }
+            assertFailsWith<ExecutionLimitException> { engine.run("si.next()") }
+            assertFailsWith<ExecutionLimitException> { engine.run("m.delete(4096)") }
+            assertFailsWith<ExecutionLimitException> { engine.run("s.delete(4096)") }
+            assertEquals(4096, map.liveSize)
+            assertEquals(4096, set.liveSize)
+            assertTrue(map.deleteEntry(JSNumber(4096.0)))
+            assertTrue(set.deleteValue(JSNumber(4096.0)))
+            assertEquals(4097.0, assertIs<JSNumber>(engine.run("mi.next().value")).value)
+            assertEquals(4097.0, assertIs<JSNumber>(engine.run("si.next().value")).value)
+        } finally {
+            engine.close()
+        }
     }
 
     @Test
