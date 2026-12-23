@@ -4,12 +4,47 @@ import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSValue
+import com.muedsa.js.runtime.value.PropertyKey
 import kotlinx.coroutines.test.runTest
 import org.intellij.lang.annotations.Language
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class GlobalEnvironmentCacheRegressionTest {
+
+    @Test
+    fun `同哈希的全局名在右侧读写和属性替换后仍分别解析`() = runTest {
+        val engine = Engine()
+        try {
+            // Aa 与 BB 的字符串哈希相同，右侧访问可能替换左侧命中的槽位。
+            @Language("JavaScript")
+            val setup = """
+                this.Aa = 1;
+                this.BB = 10;
+            """.trimIndent()
+            @Language("JavaScript")
+            val source = """
+                Aa += BB;
+                BB++;
+                Aa + ":" + BB;
+            """.trimIndent()
+            engine.run(setup)
+            val program = engine.parse(source)
+            assertEquals("11:11", text(engine.run(program)))
+            assertEquals("22:12", text(engine.run(program)))
+            val read = engine.parse("Aa;")
+            assertEquals("22", text(engine.run(read)))
+            val key = PropertyKey.Str("Aa")
+            engine.globalObject.defineDataProperty(key, JSNumber(41.0))
+            assertEquals("41", text(engine.run(read)))
+            engine.globalObject.removeOwnPropertyIgnoringAttributes(key)
+            engine.globalObject.setOwnDataValue(key, JSNumber(7.0))
+            assertEquals("7", text(engine.run(read)))
+            assertEquals("19:13", text(engine.run(program)))
+        } finally {
+            engine.close()
+        }
+    }
 
     @Test
     fun `同一预解析程序交替读写两个引擎并在新增词法绑定后正确遮蔽`() = runTest {
