@@ -19,10 +19,8 @@ class Identifier(
     internal var slotDepth: Int = -1
     internal var slotIndex: Int = -1
 
-    // 预解析程序可比引擎活得更久。按需复用源码确定的键，不在节点上保存全局对象或描述符。
-    private var cachedKey: PropertyKey.Str? = null
-    internal val globalKey: PropertyKey.Str
-        get() = cachedKey ?: PropertyKey.Str(name).also { cachedKey = it }
+    // 预解析程序可比引擎活得更久。只记录名字对应的槽位，不保存全局对象或描述符。
+    internal var globalSlot: Int = -1
 }
 
 /** 数字字面量。 */

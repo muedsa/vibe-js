@@ -8180,13 +8180,13 @@ class Interpreter(
         if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return null
         val owner = lexical.parent as? ObjectEnvironment ?: return null
         if (owner.bindingObject !== base || owner.parent != null || owner.withBaseObject() != null) return null
-        val descriptor = base.getOwnProperty(expression.globalKey) ?: return null
+        val descriptor = base.identifierProperty(expression) ?: return null
         return if (descriptor.isData) descriptor.value ?: JSUndefined else null
     }
 
     /** 右侧求值及 ToNumeric 均可能重定义或删除原属性，写回时须重新取当前描述符。 */
     private fun putV(base: GlobalObject, expression: Identifier, value: JSValue): Boolean {
-        val descriptor = base.getOwnProperty(expression.globalKey) ?: return false
+        val descriptor = base.identifierProperty(expression) ?: return false
         if (!descriptor.isData || !descriptor.writable) return false
         // GlobalObject 是不可继承的普通对象，返回实际的自有属性描述符。
         descriptor.value = value
@@ -8207,6 +8207,10 @@ class Interpreter(
         // 最常见的当前层命中不需要计算名字哈希。
         if (targetDepth == 0 && lexical is DeclarativeEnvironment) {
             lexical.bindingAtSlot(expression.slotIndex, name)?.let { return it }
+        }
+        // 只有全局 var 的脚本没有词法槽位。新增 let/const 后自动恢复逐层遮蔽检查。
+        if (lexical is DeclarativeEnvironment && !lexical.hasBindingSlots && lexical.parent is ObjectEnvironment) {
+            return null
         }
         val nameBit = DeclarativeEnvironment.slotNameBit(name)
         var current: Environment? = lexical

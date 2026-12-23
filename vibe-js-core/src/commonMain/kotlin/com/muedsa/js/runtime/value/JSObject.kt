@@ -202,8 +202,12 @@ open class JSObject(
         val existing = ownProperties[key]
         if (existing == null && !extensible) return false
         ownProperties[key] = descriptor
+        if (existing != null && existing !== descriptor) onOwnPropertyRemoved(key)
         return true
     }
+
+    /** 已发布的描述符被替换或移除时，允许持有它的对象同步清理引用。 */
+    internal open fun onOwnPropertyRemoved(key: PropertyKey) = Unit
 
     /**
      * 删除自有属性。
@@ -214,12 +218,13 @@ open class JSObject(
         val descriptor = ownProperties[key] ?: return true
         if (!descriptor.configurable) return false
         ownProperties.remove(key)
+        onOwnPropertyRemoved(key)
         return true
     }
 
     /** 内部使用：无视属性标志移除自有属性（用于创建后修正内建语义）。 */
     fun removeOwnPropertyIgnoringAttributes(key: PropertyKey) {
-        ownProperties.remove(key)
+        if (ownProperties.remove(key) != null) onOwnPropertyRemoved(key)
     }
 
     /** 便捷方法：定义数据属性。 */

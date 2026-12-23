@@ -119,6 +119,8 @@ open class DeclarativeEnvironment(
     private var slotBindings: ArrayList<Binding?>? = null
     private var slotByName: HashMap<String, Int>? = null
 
+    internal val hasBindingSlots: Boolean get() = slotNames != null
+
     // 每个名字按哈希低五位占一位。只能据此排除名字，碰撞时仍逐名检查。
     // 删除后保留该位，因为同名槽位可以复用，其他名字也可能落在同一位。
     private var slotNameBits: Int = 0
