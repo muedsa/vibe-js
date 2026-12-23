@@ -1,5 +1,6 @@
 package com.muedsa.js.runtime
 
+import com.muedsa.js.ast.TemplateRealm
 import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSObject
@@ -27,9 +28,11 @@ class Intrinsics(val globalObject: GlobalObject) {
     /** %eval% 内建函数：直接 eval 判定使用，不受全局属性被覆盖影响。 */
     var evalFunction: JSValue? = null
 
+    internal val templateRealm = TemplateRealm()
+
     /**
-     * 标签模板对象缓存（[[TemplateMap]]）：按 AST 节点身份（===）缓存，
-     * 同一站点重复求值返回同一冻结数组；每个 Engine（realm）一份。
+     * 可跨引擎共享的预解析 AST 的 [[TemplateMap]]，按节点身份区分站点。
+     * 内部解析的脚本、动态代码和模块由站点自己保存模板，避免引擎一直持有失效代码。
      */
     val templateCache: MutableList<Pair<Any, JSArray>> = mutableListOf()
 

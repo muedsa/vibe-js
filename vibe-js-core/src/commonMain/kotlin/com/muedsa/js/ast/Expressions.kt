@@ -1,6 +1,7 @@
 package com.muedsa.js.ast
 
 import com.muedsa.js.lexer.SourceRange
+import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.PropertyKey
 
 /** 标识符（变量名）。 */
@@ -363,6 +364,9 @@ class NewTargetExpr(
     override val range: SourceRange,
 ) : Expression()
 
+/** 仅用于身份比较，不反向引用引擎。 */
+internal class TemplateRealm
+
 /** 标签模板：tag`...${expr}...`。 */
 class TaggedTemplate(
     val tag: Expression,
@@ -371,7 +375,22 @@ class TaggedTemplate(
     val rawQuasis: List<String>,
     val expressions: List<Expression>,
     override val range: SourceRange,
-) : Expression()
+) : Expression() {
+    // 仅引擎内部解析的代码允许就地保存模板，站点随函数体或一次性脚本一起释放。
+    internal var templateRealm: TemplateRealm? = null
+    internal var localTemplate: JSArray? = null
+
+    // 宿主可重复使用的 AST 只记下标提示，不能通过数组原型反向留住某个引擎。
+    internal var templateIndex: Int = -1
+
+    // 宿主也能提取内部函数体交给其他引擎。此时用独立键，避免对方通过节点留住原引擎。
+    private var foreignKey: Any? = null
+
+    internal fun sharedTemplateKey(): Any {
+        if (templateRealm == null) return this
+        return foreignKey ?: Any().also { foreignKey = it }
+    }
+}
 
 /** 空值合并表达式 `??`。 */
 class CoalesceExpr(

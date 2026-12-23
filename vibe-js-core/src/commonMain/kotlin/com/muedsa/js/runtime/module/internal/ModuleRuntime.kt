@@ -2,6 +2,7 @@
 
 package com.muedsa.js.runtime.module.internal
 
+import com.muedsa.js.ast.TemplateRealm
 import com.muedsa.js.runtime.EngineLimits
 import com.muedsa.js.runtime.Interpreter
 import com.muedsa.js.runtime.module.ExperimentalModuleApi
@@ -21,6 +22,7 @@ import com.muedsa.js.runtime.value.JSObject
 internal class ModuleRuntime(
     private val provider: ModuleProvider,
     private val limits: EngineLimits,
+    internal val templateRealm: TemplateRealm,
     private val timings: ModuleTimingSession? = null,
 ) {
     private val resolver = ModuleGraphResolver(limits, this)

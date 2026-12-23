@@ -119,7 +119,7 @@ class Engine(
      */
     @ExperimentalModuleApi
     fun installModuleProvider(provider: ModuleProvider) {
-        context.scriptModuleRuntime = ModuleRuntime(provider, limits)
+        context.scriptModuleRuntime = ModuleRuntime(provider, limits, intrinsics.templateRealm)
     }
 
     /**
@@ -131,7 +131,10 @@ class Engine(
      * @param sourceName 运行时错误栈中显示的脚本名，默认 <anonymous>。
      * @param lineOffset 显示行号时增加的非负偏移；AST 行列仍相对于 source。
      */
-    fun parse(source: String, sourceName: String = "<anonymous>", lineOffset: Int = 0): Program {
+    fun parse(source: String, sourceName: String = "<anonymous>", lineOffset: Int = 0): Program =
+        parseScript(source, sourceName, lineOffset, localTemplates = false)
+
+    private fun parseScript(source: String, sourceName: String, lineOffset: Int, localTemplates: Boolean): Program {
         // 先在进入词法分析前拒绝超长源码，避免为不可信输入分配 Token 列表。
         limits.checkSourceLength(source.length)
         val sourceInfo = SourceInfo(sourceName, lineOffset)
@@ -141,7 +144,7 @@ class Engine(
             source = source,
             maxNestingDepth = limits.maxNestingDepth,
             maxAstNodes = limits.maxAstNodes,
-        ).parseProgram()
+        ).apply { if (localTemplates) templateRealm = intrinsics.templateRealm }.parseProgram()
         return Program(
             parsed.body, parsed.strict, parsed.varDeclarations, parsed.functionDeclarations,
             parsed.range, parsed.hasUsingDeclaration, sourceInfo,
@@ -158,7 +161,9 @@ class Engine(
         // 已取消的调用不应继续解析源码或改动 AST 缓存。
         currentCoroutineContext().ensureActive()
         eventLoop.ensureOpen()
-        if (parseCacheSize == 0) return run(parse(source, sourceName, lineOffset))
+        if (parseCacheSize == 0) {
+            return run(parseScript(source, sourceName, lineOffset, localTemplates = true))
+        }
         // 来源属于 AST 的诊断信息，必须纳入缓存键，避免同一源码串用另一个文件名。
         val key = ParseCacheKey(source, SourceInfo(sourceName, lineOffset))
         val program = parseCacheMutex.withLock {
@@ -167,7 +172,7 @@ class Engine(
                 parseCache[key] = cached
                 cached
             } else {
-                parse(source, sourceName, lineOffset).also { compiled ->
+                parseScript(source, sourceName, lineOffset, localTemplates = true).also { compiled ->
                     if (!source.contains('`')) {
                         parseCache[key] = compiled
                         while (parseCache.size > parseCacheSize) {
@@ -279,7 +284,7 @@ class Engine(
         currentCoroutineContext().ensureActive()
         eventLoop.ensureOpen()
         val timingSession = timings?.let { ModuleTimingSession(it, host.monotonicClock) }
-        val runtime = ModuleRuntime(provider, limits, timingSession)
+        val runtime = ModuleRuntime(provider, limits, intrinsics.templateRealm, timingSession)
         val graph = runtime.loadEntry(entry)
         return executeModuleGraph(graph, runtime, timingSession)
     }
@@ -292,7 +297,7 @@ class Engine(
     ): JSObject {
         currentCoroutineContext().ensureActive()
         eventLoop.ensureOpen()
-        val runtime = ModuleRuntime(provider, limits)
+        val runtime = ModuleRuntime(provider, limits, intrinsics.templateRealm)
         val graph = runtime.loadEntry(entrySpecifier)
         return executeModuleGraph(graph, runtime)
     }

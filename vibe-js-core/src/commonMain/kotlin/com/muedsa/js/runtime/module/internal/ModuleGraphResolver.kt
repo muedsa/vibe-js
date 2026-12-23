@@ -444,7 +444,7 @@ internal class ModuleGraphResolver(
                     source = source.source,
                     maxNestingDepth = limits.maxNestingDepth,
                     maxAstNodes = limits.maxAstNodes,
-                ).parseModule(SourceInfo(source.sourceName))
+                ).apply { templateRealm = runtime?.templateRealm }.parseModule(SourceInfo(source.sourceName))
             } finally {
                 timingSession?.record(
                     phase = ModuleTimingPhase.PARSE,

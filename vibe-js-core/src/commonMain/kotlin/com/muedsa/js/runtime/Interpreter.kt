@@ -527,7 +527,7 @@ class Interpreter(
                 source = source,
                 maxNestingDepth = context.limits.maxNestingDepth,
                 maxAstNodes = context.limits.maxAstNodes,
-            ).parseProgram()
+            ).apply { templateRealm = intrinsics.templateRealm }.parseProgram()
         } catch (error: ParseException) {
             syntaxError(error.message ?: "Invalid eval code")
         } catch (error: LexerException) {
@@ -659,7 +659,7 @@ class Interpreter(
                 source = source,
                 maxNestingDepth = context.limits.maxNestingDepth,
                 maxAstNodes = context.limits.maxAstNodes,
-            ).parseProgram()
+            ).apply { templateRealm = intrinsics.templateRealm }.parseProgram()
         } catch (error: ParseException) {
             syntaxError(error.message ?: "Invalid eval code")
         } catch (error: LexerException) {
@@ -3578,7 +3578,7 @@ class Interpreter(
                 source = source,
                 maxNestingDepth = context.limits.maxNestingDepth,
                 maxAstNodes = context.limits.maxAstNodes,
-            ).parseProgram()
+            ).apply { templateRealm = intrinsics.templateRealm }.parseProgram()
             val statement = program.body.singleOrNull()
             if (statement !is ExpressionStatement) {
                 throw syntaxError("Invalid dynamic function arguments")
@@ -5508,12 +5508,41 @@ class Interpreter(
         return JSString(builder.toString())
     }
 
-    /** 创建并冻结标签模板对象（含 raw 数组）。 */
-    private fun createTemplateObject(expression: TaggedTemplate): JSArray {
-        val cooked = expression.quasis.map { quasi ->
-            quasi?.let { JSString(it) as JSValue } ?: JSUndefined
-        }.toMutableList()
-        val raw = expression.rawQuasis.map { JSString(it) as JSValue? }.toMutableList()
+    /** GetTemplateObject：命中时直接返回，未命中尾调创建逻辑，避免每次求值都分配续体。 */
+    private suspend fun getTemplateObject(expression: TaggedTemplate): JSArray {
+        if (expression.templateRealm === intrinsics.templateRealm) {
+            return expression.localTemplate ?: createTemplateObject(expression, sharedKey = null)
+        }
+
+        // 从未登记过的站点直接追加。仅在不同引擎中的登记顺序不一致时才需重新查找。
+        val key = expression.sharedTemplateKey()
+        val index = expression.templateIndex
+        if (index >= 0) {
+            val cache = intrinsics.templateCache
+            val hint = cache.getOrNull(index)
+            if (hint != null && hint.first === key) return hint.second
+            for (i in cache.indices) {
+                if (i and 255 == 255) checkExecutionInline()
+                val entry = cache[i]
+                if (entry.first === key) {
+                    expression.templateIndex = i
+                    return entry.second
+                }
+            }
+        }
+        return createTemplateObject(expression, key)
+    }
+
+    /** 只有两个数组都冻结成功后才发布，配额中止时允许重试。 */
+    private suspend fun createTemplateObject(expression: TaggedTemplate, sharedKey: Any?): JSArray {
+        val cooked = expression.quasis.mapIndexed { index, quasi ->
+            if (index and 255 == 255) checkExecutionInline()
+            quasi?.let { JSString(it) } ?: JSUndefined
+        }
+        val raw = expression.rawQuasis.mapIndexed { index, text ->
+            if (index and 255 == 255) checkExecutionInline()
+            JSString(text)
+        }
         val templateObject = JSArray(cooked, prototype = intrinsics.arrayPrototype)
         val rawObject = JSArray(raw, prototype = intrinsics.arrayPrototype)
         rawObject.freezeArray()
@@ -5525,6 +5554,13 @@ class Interpreter(
             configurable = false,
         )
         templateObject.freezeArray()
+        if (sharedKey == null) {
+            expression.localTemplate = templateObject
+        } else {
+            val cache = intrinsics.templateCache
+            expression.templateIndex = cache.size
+            cache.add(sharedKey to templateObject)
+        }
         return templateObject
     }
 
@@ -5568,15 +5604,8 @@ class Interpreter(
             else -> tagValue = evaluate(tagExpression)
         }
 
-        // GetTemplateObject：同一 AST 站点重复求值复用同一冻结模板对象
-        val templateObject = intrinsics.templateCache
-            .firstOrNull { it.first === expression }
-            ?.second
-            ?: createTemplateObject(expression).also {
-                intrinsics.templateCache.add(expression to it)
-            }
-
-        val arguments = ArrayList<JSValue>()
+        val templateObject = getTemplateObject(expression)
+        val arguments = ArrayList<JSValue>(expression.expressions.size + 1)
         arguments.add(templateObject)
         for (item in expression.expressions) {
             arguments.add(evaluate(item))

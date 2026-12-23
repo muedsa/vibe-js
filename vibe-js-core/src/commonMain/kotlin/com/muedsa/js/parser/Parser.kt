@@ -67,6 +67,9 @@ class Parser(
      */
     private var astNodeCount = 0
 
+    /** 仅供引擎内部解析一次性脚本、动态代码和模块。公开解析结果默认可跨引擎共享。 */
+    internal var templateRealm: TemplateRealm? = null
+
     /** 当前解析器累计的 AST 节点总数（含从外层继承的起点）。 */
     internal fun astNodeTotal(): Int = initialAstNodeCount + astNodeCount
 
@@ -3372,15 +3375,7 @@ class Parser(
                     if (expression is OptionalChainExpr && expression.range !in parenthesizedRanges) {
                         throw error("Invalid tagged template on optional chain")
                     }
-                    val templateToken = advance()
-                    val template = parseTemplateLiteral(templateToken, tagged = true) as TemplateLiteral
-                    expression = trackAstNode(TaggedTemplate(
-                        tag = expression,
-                        quasis = template.quasis,
-                        rawQuasis = template.rawQuasis,
-                        expressions = template.expressions,
-                        range = SourceRange(expression.range.start, templateToken.range.end),
-                    ))
+                    expression = parseTaggedTemplate(expression)
                 }
 
                 else -> return expression
@@ -3451,17 +3446,7 @@ class Parser(
                 }
 
                 // new tag`...`：标签模板属于 MemberExpression，构造发生在其结果上
-                check(TokenType.TEMPLATE) -> {
-                    val templateToken = advance()
-                    val template = parseTemplateLiteral(templateToken, tagged = true) as TemplateLiteral
-                    constructor = trackAstNode(TaggedTemplate(
-                        tag = constructor,
-                        quasis = template.quasis,
-                        rawQuasis = template.rawQuasis,
-                        expressions = template.expressions,
-                        range = SourceRange(constructor.range.start, templateToken.range.end),
-                    ))
-                }
+                check(TokenType.TEMPLATE) -> constructor = parseTaggedTemplate(constructor)
 
                 else -> break
             }
@@ -3861,12 +3846,26 @@ class Parser(
         )
     }
 
+    private fun parseTaggedTemplate(tag: Expression): TaggedTemplate {
+        val token = advance()
+        val template = parseTemplateLiteral(token, tagged = true)
+        val node = TaggedTemplate(
+            tag = tag,
+            quasis = template.quasis,
+            rawQuasis = template.rawQuasis,
+            expressions = template.expressions,
+            range = SourceRange(tag.range.start, token.range.end),
+        )
+        node.templateRealm = templateRealm
+        return trackAstNode(node)
+    }
+
     /**
      * 模板字符串：解析 `${...}` 中的表达式源码。
      *
      * [tagged] 为 true 时允许非法转义（cooked=null）；普通模板在解析期报 SyntaxError。
      */
-    private fun parseTemplateLiteral(token: Token, tagged: Boolean = false): Expression {
+    private fun parseTemplateLiteral(token: Token, tagged: Boolean = false): TemplateLiteral {
         val quasis = mutableListOf<String?>()
         val rawQuasis = mutableListOf<String>()
         val expressions = mutableListOf<Expression>()
@@ -3909,6 +3908,7 @@ class Parser(
                         // 模板表达式继承模块语境（import.meta / import() / 顶层 await）
                         moduleContext = moduleContext,
                     )
+                    subParser.templateRealm = templateRealm
                     subParser.inheritTemplateState(
                         asyncContext = asyncContext,
                         functionDepth = functionDepth,
