@@ -11,6 +11,78 @@ import kotlin.test.assertEquals
 
 class GlobalEnvironmentCacheRegressionTest {
 
+    @Test
+    fun `同一预解析程序交替读写两个引擎并在新增词法绑定后正确遮蔽`() = runTest {
+        val first = Engine()
+        val second = Engine()
+        try {
+            @Language("JavaScript")
+            val source = """
+                value += 2;
+                value++;
+                value;
+            """.trimIndent()
+            val program = first.parse(source)
+            first.run("this.value = 10;")
+            second.run("this.value = 50;")
+            assertEquals("13", text(first.run(program)))
+            assertEquals("53", text(second.run(program)))
+            assertEquals("16", text(first.run(program)))
+            first.run("let value = 90;")
+            assertEquals("93", text(first.run(program)))
+            assertEquals("16", text(first.run("this.value;")))
+            assertEquals("56", text(second.run(program)))
+        } finally {
+            first.close()
+            second.close()
+        }
+    }
+
+    @Test
+    fun `复用同一赋值节点时按右侧重定义后的访问器写回并识别删除重建`() = runTest {
+        val engine = Engine()
+        try {
+            @Language("JavaScript")
+            val source = """
+                value += change();
+                value;
+            """.trimIndent()
+            val program = engine.parse(source)
+            @Language("JavaScript")
+            val setup = """
+                this.value = 10;
+                function change() {
+                  return 2;
+                }
+            """.trimIndent()
+            engine.run(setup)
+            assertEquals("12", text(engine.run(program)))
+            @Language("JavaScript")
+            val replace = """
+                change = function () {
+                  Object.defineProperty(globalThis, "value", {
+                    configurable: true,
+                    get() {
+                      return this.seen + 1;
+                    },
+                    set(next) {
+                      this.seen = next;
+                    }
+                  });
+                  return 5;
+                };
+            """.trimIndent()
+            engine.run(replace)
+            assertEquals("18", text(engine.run(program)))
+            assertEquals("17", text(engine.run("this.seen;")))
+            engine.run("delete this.value;")
+            engine.run(setup)
+            assertEquals("12", text(engine.run(program)))
+        } finally {
+            engine.close()
+        }
+    }
+
     private suspend fun script(@Language("JavaScript") source: String): JSValue {
         val engine = Engine()
         return try {
