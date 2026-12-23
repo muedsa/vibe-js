@@ -134,6 +134,18 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["sparse"]))
 
+    def test_collection_history_uses_fixed_preparation_and_checksums(self):
+        spec = manifest(2)
+        plan = list(schedule(spec, 1, ["collections"]))
+        self.assertEqual(plan[0], "aa 1 0 1 collections collectionLookup:2:133120 collectionChurn:2:2 "
+                                  "collectionDense:4:64512 collectionFull:8:11008 collectionDropShort:8:11008 "
+                                  "collectionDropLong:8:11008 collectionBreak:8:11008")
+        spec["iterations"] = 100000
+        self.assertEqual(plan, list(schedule(spec, 1, ["collections"])))
+        del spec["harnesses"]["collections"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["collections"]))
+
     def test_template_history_is_separate_from_parsing(self):
         spec = manifest(2)
         plan = list(schedule(spec, 1, ["parsing", "templates"]))

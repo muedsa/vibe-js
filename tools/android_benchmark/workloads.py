@@ -10,6 +10,7 @@ SOURCES = {
     "loops": "ForLetBenchmark.kt",
     "buffers": "ArrayBufferBenchmark.kt",
     "sparse": "SparseArrayBenchmark.kt",
+    "collections": "CollectionIterationBenchmark.kt",
     "async": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
@@ -67,6 +68,14 @@ def cases(n):
         "sparseWrite": Case("sparse", "空数组写入索引 32767", 256, 32768 + 42),
         # 前缀场景 96 次调用时曾遇到分配计数未递增，加倍以延长计数窗口。
         "sparseAfterDense": Case("sparse", "2048 项后写入索引 1000001", 192, 1_000_002 + 42),
+        "collectionLookup": Case("collections", "Map.get 与 Set.has", 2, 64 * sum(range(1, 65))),
+        "collectionChurn": Case("collections", "Map 与 Set 普通增删", 2, 2),
+        "collectionDense": Case("collections", "连续遍历 64 项", 4, 16 * 2 * sum(range(64))),
+        # 每次调用完整遍历两种集合各 256 次。准备阶段先固定迭代方式和历史增删轮数。
+        "collectionFull": Case("collections", "完整遍历后增删 10000 轮", 8, 256 * 43),
+        "collectionDropShort": Case("collections", "丢弃迭代器后增删 1000 轮", 8, 256 * 43),
+        "collectionDropLong": Case("collections", "丢弃迭代器后增删 10000 轮", 8, 256 * 43),
+        "collectionBreak": Case("collections", "提前退出后增删 10000 轮", 8, 256 * 43),
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),

@@ -1,5 +1,6 @@
 import benchmark.ArrayBufferBenchmark
 import benchmark.AsyncBenchmark
+import benchmark.CollectionIterationBenchmark
 import benchmark.ComputeBenchmark
 import benchmark.EngineLifecycleBenchmark
 import benchmark.ForLetBenchmark
@@ -23,6 +24,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
         "sparse" -> SparseArrayBenchmark().apply { setUp() }
+        "collections" -> CollectionIterationBenchmark().apply { setUp() }
         "async" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
@@ -39,6 +41,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is ForLetBenchmark -> bench.tearDown()
             is ArrayBufferBenchmark -> bench.tearDown()
             is SparseArrayBenchmark -> bench.tearDown()
+            is CollectionIterationBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
@@ -100,6 +103,16 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "denseReverse" -> record { bench.denseReverse() }
                 "sparseWrite" -> record { bench.sparseWrite() }
                 "sparseAfterDense" -> record { bench.sparseAfterDense() }
+                else -> error(name)
+            }
+            is CollectionIterationBenchmark -> when (name) {
+                "collectionLookup" -> record { bench.collectionLookup() }
+                "collectionChurn" -> record { bench.collectionChurn() }
+                "collectionDense" -> record { bench.collectionDense() }
+                "collectionFull" -> record { bench.collectionFull() }
+                "collectionDropShort" -> record { bench.collectionDropShort() }
+                "collectionDropLong" -> record { bench.collectionDropLong() }
+                "collectionBreak" -> record { bench.collectionBreak() }
                 else -> error(name)
             }
             is AsyncBenchmark -> when (name) {
