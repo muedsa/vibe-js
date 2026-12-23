@@ -1141,7 +1141,7 @@ class Interpreter(
         ) ?: return false
         // 空描述符不改变属性：无需进入存储层，也避免触发 arguments 映射等副作用
         if (descriptor.isEmpty) return true
-        // 只更新已有可写数据属性值时保留描述符对象：结构未变化，读取缓存不应失效。
+        // 只更新已有可写数据属性值时可复用描述符。
         // arguments 的映射索引有额外副作用，数组/TypedArray/模块命名空间有专属存储。
         if (descriptor.hasValue &&
             !descriptor.hasWritable &&
@@ -6670,9 +6670,10 @@ class Interpreter(
         return when (val target = expression.target) {
             is Identifier -> {
                 // 先解析 Reference 的基环境，避免 RHS/访问器删除绑定后写错位置。
-                val global = if (target.globalWriteCache != null) cachedGlobalWrite(target) else null
-                val binding = if (global == null) resolveStableBinding(target) else null
-                val owner = if (binding == null && global == null) resolveWriteOwner(target) else null
+                val slot = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val binding = slot?.takeUnless { it.deletable }
+                val global = if (slot == null) getV(context.globalObject, target) else null
+                val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
                 when {
                     operator == "=" -> {
                         // 括号包裹的标识符目标不是语法上的 IdentifierRef，不推断函数名
@@ -6681,20 +6682,20 @@ class Interpreter(
                         } else {
                             evaluateNamed(expression.value, target.name)
                         }
-                        if (!writeCachedIdentifierTarget(target, value, binding, global)) {
+                        if (!writeImmediateTarget(target, value, binding, global)) {
                             writeIdentifierFallback(target, value, global, owner)
                         }
                         value
                     }
 
                     isLogicalAssignment(operator) -> {
-                        val current = readCachedIdentifierTarget(target, binding, global)
+                        val current = readImmediateTarget(target, binding, global)
                             ?: readIdentifierReference(owner, target.name)
                         if (!shouldAssignLogical(operator, current)) {
                             current
                         } else {
                             val value = evaluateNamed(expression.value, target.name)
-                            if (!writeCachedIdentifierTarget(target, value, binding, global)) {
+                            if (!writeImmediateTarget(target, value, binding, global)) {
                                 writeIdentifierFallback(target, value, global, owner)
                             }
                             value
@@ -6702,11 +6703,11 @@ class Interpreter(
                     }
 
                     else -> {
-                        val current = readCachedIdentifierTarget(target, binding, global)
+                        val current = readImmediateTarget(target, binding, global)
                             ?: readIdentifierReference(owner, target.name)
                         val right = evaluate(expression.value)
                         val result = applyBinary(operator.dropLast(1), current, right)
-                        if (!writeCachedIdentifierTarget(target, result, binding, global)) {
+                        if (!writeImmediateTarget(target, result, binding, global)) {
                             writeIdentifierFallback(target, result, global, owner)
                         }
                         result
@@ -7709,14 +7710,15 @@ class Interpreter(
         val delta = if (expression.operator == "++") 1.0 else -1.0
         return when (val target = expression.target) {
             is Identifier -> {
-                val global = if (target.globalWriteCache != null) cachedGlobalWrite(target) else null
-                val binding = if (global == null) resolveStableBinding(target) else null
-                val owner = if (binding == null && global == null) resolveWriteOwner(target) else null
-                val oldValue = readCachedIdentifierTarget(target, binding, global)
+                val slot = resolveSlotBinding(target, currentFrame.lexicalEnv)
+                val binding = slot?.takeUnless { it.deletable }
+                val global = if (slot == null) getV(context.globalObject, target) else null
+                val owner = if (binding == null && global == null) findBindingOwner(target.name) else null
+                val oldValue = readImmediateTarget(target, binding, global)
                     ?: readIdentifierReference(owner, target.name)
                 val numericOldValue = conversions.toNumeric(oldValue)
                 val newValue = computeUpdate(numericOldValue, delta)
-                if (!writeCachedIdentifierTarget(target, newValue, binding, global)) {
+                if (!writeImmediateTarget(target, newValue, binding, global)) {
                     writeIdentifierFallback(target, newValue, global, owner)
                 }
                 if (expression.prefix) newValue else numericOldValue
@@ -8159,64 +8161,36 @@ class Interpreter(
         return false
     }
 
-    /** 全局对象静态标识符的单态读取缓存。 */
-    private class GlobalReadCache(
-        val globalObject: JSObject,
-        val descriptor: PropertyDescriptor,
-        val objectVersion: Long,
-        val lexicalVersion: Int,
-    )
-
-    /** 全局对象静态可写数据属性的单态写入缓存；仅顶层全局脚本环境启用。 */
-    private class GlobalWriteCache(
-        val globalObject: JSObject,
-        val descriptor: PropertyDescriptor,
-        val objectVersion: Long,
-        val lexicalVersion: Int,
-    )
-
     private suspend fun readIdentifierValue(expression: Identifier): JSValue =
         readIdentifierImmediate(expression) ?: readIdentifierFallback(expression)
 
     /** null 表示需要通过环境的内部方法解析，JS 的 undefined 和 null 都是实际命中值。 */
     private fun readIdentifierImmediate(expression: Identifier): JSValue? {
-        val lexical = currentFrame.lexicalEnv
-        // 全局脚本环境：全局 var/function/内建直接命中全局对象自有数据属性。
-        if (lexical === context.globalEnvironment && lexical is DeclarativeEnvironment) {
-            val cache = expression.globalReadCache as? GlobalReadCache
-            if (cache != null &&
-                cache.globalObject === context.globalObject &&
-                cache.objectVersion == cache.globalObject.propertyVersion &&
-                cache.lexicalVersion == lexical.version
-            ) {
-                return cache.descriptor.value ?: JSUndefined
-            }
-        }
-
-        val binding = resolveSlotBinding(expression, lexical)
+        val binding = resolveSlotBinding(expression, currentFrame.lexicalEnv)
         if (binding != null) return readBindingValue(expression, binding)
-        val current = lexical.parent
-        if (lexical === context.globalEnvironment &&
-            lexical is DeclarativeEnvironment &&
-            current is ObjectEnvironment &&
-            current.bindingObject === context.globalObject &&
-            current.withBaseObject() == null &&
-            current.parent == null &&
-            current.bindingObject.cachesOwnDataProperties
-        ) {
-            val globalObject = current.bindingObject
-            val descriptor = globalObject.getOwnProperty(PropertyKey.Str(expression.name))
-            if (descriptor != null && descriptor.isData) {
-                expression.globalReadCache = GlobalReadCache(
-                    globalObject = globalObject,
-                    descriptor = descriptor,
-                    objectVersion = globalObject.propertyVersion,
-                    lexicalVersion = lexical.version,
-                )
-                return descriptor.value ?: JSUndefined
-            }
-        }
-        return null
+        return getV(context.globalObject, expression)
+    }
+
+    /**
+     * 仅在已排除词法绑定的顶层脚本中直接读取全局自有数据属性。
+     * 全局对象是普通对象，访问器、原型属性和 with 仍须通过环境解析。
+     */
+    private fun getV(base: GlobalObject, expression: Identifier): JSValue? {
+        val lexical = currentFrame.lexicalEnv
+        if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return null
+        val owner = lexical.parent as? ObjectEnvironment ?: return null
+        if (owner.bindingObject !== base || owner.parent != null || owner.withBaseObject() != null) return null
+        val descriptor = base.getOwnProperty(expression.globalKey) ?: return null
+        return if (descriptor.isData) descriptor.value ?: JSUndefined else null
+    }
+
+    /** 右侧求值及 ToNumeric 均可能重定义或删除原属性，写回时须重新取当前描述符。 */
+    private fun putV(base: GlobalObject, expression: Identifier, value: JSValue): Boolean {
+        val descriptor = base.getOwnProperty(expression.globalKey) ?: return false
+        if (!descriptor.isData || !descriptor.writable) return false
+        // GlobalObject 是不可继承的普通对象，返回实际的自有属性描述符。
+        descriptor.value = value
+        return true
     }
 
     private suspend fun readIdentifierFallback(expression: Identifier): JSValue =
@@ -8259,16 +8233,6 @@ class Interpreter(
         return null
     }
 
-    /** 只在本次表达式内保存不可删除的绑定。递归、挂起或 RHS 中的 eval 均不改变左侧引用。 */
-    private fun resolveStableBinding(expression: Identifier): Binding? =
-        resolveSlotBinding(expression, currentFrame.lexicalEnv)?.takeUnless { it.deletable }
-
-    private suspend fun resolveWriteOwner(expression: Identifier): Environment? {
-        val owner = findBindingOwner(expression.name)
-        if (owner is ObjectEnvironment) cacheGlobalWrite(expression, owner)
-        return owner
-    }
-
     private fun writeBindingValue(expression: Identifier, binding: Binding, value: JSValue): Boolean {
         if (!binding.initialized) {
             throw referenceError("Cannot access '${expression.name}' before initialization")
@@ -8290,97 +8254,31 @@ class Interpreter(
         return binding.value
     }
 
-    /**
-     * 试用全局对象自有可写数据属性缓存。
-     *
-     * 只在顶层全局脚本环境启用：函数、with 和全局 let/const 仍走通用环境路径，
-     * 避免把对象属性与词法绑定的优先级规则复制到缓存里。
-     */
-    private fun cachedGlobalWrite(expression: Identifier): GlobalWriteCache? {
-        val lexical = currentFrame.lexicalEnv
-        if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return null
-        val cache = expression.globalWriteCache as? GlobalWriteCache ?: return null
-        if (cache.globalObject !== context.globalObject ||
-            cache.objectVersion != cache.globalObject.propertyVersion ||
-            cache.lexicalVersion != lexical.version
-        ) {
-            expression.globalWriteCache = null
-            return null
-        }
-        if (!cache.descriptor.isData || !cache.descriptor.writable) {
-            expression.globalWriteCache = null
-            return null
-        }
-        return cache
-    }
-
-    private fun cacheGlobalWrite(expression: Identifier, owner: Environment): Boolean {
-        if (owner !is ObjectEnvironment) return false
-        if (owner.bindingObject !== context.globalObject) return false
-        if (owner.withBaseObject() != null) return false
-        val lexical = currentFrame.lexicalEnv
-        if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return false
-        val descriptor = context.globalObject.getOwnProperty(PropertyKey.Str(expression.name))
-            ?: return false
-        if (!descriptor.isData || !descriptor.writable) return false
-        expression.globalWriteCache = GlobalWriteCache(
-            globalObject = context.globalObject,
-            descriptor = descriptor,
-            objectVersion = context.globalObject.propertyVersion,
-            lexicalVersion = lexical.version,
-        )
-        return true
-    }
-
-    private fun writeCachedGlobal(
-        expression: Identifier,
-        cache: GlobalWriteCache,
-        value: JSValue,
-    ): Boolean {
-        val lexical = currentFrame.lexicalEnv
-        if (lexical !== context.globalEnvironment || lexical !is DeclarativeEnvironment) return false
-        if (cache.globalObject !== context.globalObject ||
-            cache.objectVersion != cache.globalObject.propertyVersion ||
-            cache.lexicalVersion != lexical.version ||
-            !cache.descriptor.isData ||
-            !cache.descriptor.writable
-        ) {
-            expression.globalWriteCache = null
-            return false
-        }
-        cache.globalObject.setOwnDataValue(PropertyKey.Str(expression.name), value)
-        return true
-    }
-
-    private fun readCachedIdentifierTarget(
+    private fun readImmediateTarget(
         expression: Identifier,
         binding: Binding?,
-        global: GlobalWriteCache?,
-    ): JSValue? = when {
-        binding != null -> readBindingValue(expression, binding)
-        global != null -> global.descriptor.value ?: JSUndefined
-        else -> null
-    }
+        global: JSValue?,
+    ): JSValue? = if (binding != null) readBindingValue(expression, binding) else global
 
-    /** 只走非挂起缓存路径；返回 false 时由调用方按原路径回退。 */
-    private fun writeCachedIdentifierTarget(
+    /** 只在当前表达式中复用不可删除的绑定或全局属性的旧值。 */
+    private fun writeImmediateTarget(
         expression: Identifier,
         value: JSValue,
         binding: Binding?,
-        global: GlobalWriteCache?,
+        global: JSValue?,
     ): Boolean = when {
         binding != null -> writeBindingValue(expression, binding, value)
-        global != null -> writeCachedGlobal(expression, global, value)
+        global != null -> putV(context.globalObject, expression, value)
         else -> false
     }
 
     private suspend fun writeIdentifierFallback(
         expression: Identifier,
         value: JSValue,
-        global: GlobalWriteCache?,
+        global: JSValue?,
         owner: Environment?,
     ) {
-        // RHS 可能删除属性或改变描述符。即使缓存失效，左侧的基环境仍是原来的全局对象环境。
+        // RHS 可能删除属性或改变描述符。写回仍使用左侧求值时确定的基环境。
         val base = if (global != null) context.globalEnvironment.parent else owner
         writeIdentifierReference(base, expression.name, value)
     }

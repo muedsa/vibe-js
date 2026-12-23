@@ -19,11 +19,10 @@ class Identifier(
     internal var slotDepth: Int = -1
     internal var slotIndex: Int = -1
 
-    /** 全局对象自有数据属性读取缓存；仅全局脚本环境使用。 */
-    internal var globalReadCache: Any? = null
-
-    /** 全局对象自有可写数据属性写入缓存；仅顶层脚本标识符使用。 */
-    internal var globalWriteCache: Any? = null
+    // 预解析程序可比引擎活得更久。按需复用源码确定的键，不在节点上保存全局对象或描述符。
+    private var cachedKey: PropertyKey.Str? = null
+    internal val globalKey: PropertyKey.Str
+        get() = cachedKey ?: PropertyKey.Str(name).also { cachedKey = it }
 }
 
 /** 数字字面量。 */

@@ -123,10 +123,6 @@ open class DeclarativeEnvironment(
     // 删除后保留该位，因为同名槽位可以复用，其他名字也可能落在同一位。
     private var slotNameBits: Int = 0
 
-    /** 绑定结构版本；新增/删除/替换绑定时递增，供标识符缓存失效。 */
-    internal var version: Int = 0
-        private set
-
     private fun findSlot(name: String): Int? {
         val index = slotByName
         if (index != null) return index[name]
@@ -164,7 +160,6 @@ open class DeclarativeEnvironment(
         } else {
             bindings[existing] = binding
         }
-        version++
         return binding
     }
 
@@ -190,7 +185,6 @@ open class DeclarativeEnvironment(
     private fun removeBinding(name: String) {
         val slot = findSlot(name) ?: return
         slotBindings?.set(slot, null)
-        version++
     }
 
     override suspend fun hasBinding(name: String): Boolean =
