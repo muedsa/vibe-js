@@ -25,6 +25,20 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 同日的[成员缓存改动后复测](performance/2026-12-22-member-cache.md#计算组复测)比较了 `b8c7e4d` 和 `3212ed2`。TypedArray 位运算两轮均少分配 5.22%，首轮的耗时改善没有在加长预热后复现。局部算术的 P95 两轮均偏高。
 
+### 标签模板
+
+**2026-12-23 · `7cf765c` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+数据取自[标签模板缓存与对象存活对照](performance/2026-12-23-template-cache.md#标签模板复测绝对值)。每次调用在同一站点求值 1,000 次，每批调用 8 次。每个场景取候选版 6 个对照进程，每进程预热 28 批、采样 14 批。耗时和分配按批折算到每次调用，P95 描述批均值，GC 按调用取平均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 首个站点 | 10.1258 | 11.2011 | 3.23438 | 0.11756 | 1.7976 |
+| 2,048 个临时源码站点后 | 10.0154 | 11.0361 | 3.23438 | 0.11607 | 1.4271 |
+| 2,048 个预解析站点后 | 10.0505 | 11.0334 | 3.23438 | 0.11607 | 1.5253 |
+
+积累 2,048 个站点后，两种入口各有 12/12 组更快，复测配对耗时分别下降 71.50% 和 71.10%。首个站点没有稳定提速。独立的[对象存活检查](performance/2026-12-23-template-cache.md#对象存活检查)中，四种临时源码和动态代码路径在 GC 后仍可达的模板合计从 512 个降至 0 个。
+
 ### 成员读写
 
 **2026-12-22 · `3212ed2` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -131,6 +145,8 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 这 11 个场景沿用[扩展基准的同版本测量](performance/2026-12-18-extended.md#加长预热复测)。引擎取自 `421f1f4`，该提交的 `commonMain` 与 `509a139` 相同。该轮只测量同一份 DEX 的波动。
 
+2026-12-23 的[普通脚本解析对照](performance/2026-12-23-template-cache.md#普通脚本解析对照)为避免 ART 分配计数异常，使用了更大的批次。四项耗时变化在复测中均落在同轮 A/A 波动范围内，保留原批次的基线。
+
 ## 选择基准组
 
 按要验证的路径选择 `--suites`。同一组内按表中顺序运行，每个场景先预热再采样。**一个批次是一个样本**。短操作在同一批内连续调用多次，降低计时开销和 ART 分配计数更新粒度的影响。各场景的固定调用数与预期结果见[场景清单](../tools/android_benchmark/workloads.py)。
@@ -150,6 +166,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`objects`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 对象字面量、属性读取、属性写入、闭包变量查找 | 512、8、8、4 | 复用 AST，后 3 项每次调用执行 1,000 次循环 |
 | [`lifecycle`](../vibe-js-core/src/jvmBenchmark/kotlin/EngineLifecycleBenchmark.kt) | 创建引擎、创建并关闭、创建后执行 `1 + 2 * 3` 并关闭 | 各 8 | 每次新建引擎，第一项在批次计时和计数结束后关闭，后两项计入关闭成本 |
 | [`parsing`](../vibe-js-core/src/jvmBenchmark/kotlin/ParsingBenchmark.kt) | 仅解析、源码执行、复用 AST、命中解析缓存 | 512、32、32、32 | 同一段求和脚本。源码执行每次解析，缓存容量为 4，首次填充在预热期 |
+| [`templates`](../vibe-js-core/src/jvmBenchmark/kotlin/TaggedTemplateBenchmark.kt) | 首个标签模板站点、2,048 个临时源码站点后、2,048 个预解析站点后 | 各 8 | 三个独立引擎在计时前建立历史站点。每次调用在固定站点求值 1,000 次，逐次与准备阶段的模板对象比较 |
 
 同一进程中后面的场景会继承先前的 JIT 和堆状态。只比较同一场景在相同顺序、负载和参数下的表现。两个场景相减无法精确拆出 `close()` 或缓存命中的净成本。独立 ART 进程也无法直接衡量应用冷启动、界面卡顿或宿主 I/O。
 
@@ -204,6 +221,15 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[标签模板](performance/2026-12-23-template-cache.md#复现与核对)时使用含 `df07ded` 的基准工具。下面的命令复现加长预热后的对照，首轮改为 `--warmup 12 --samples 10`。对象存活探针和放大批次的普通解析对照单独运行。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py f6a19cf 7cf765c --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites templates --warmup 28 --samples 14 --cycles 1
+```
 
 复测[成员读写和计算组](performance/2026-12-22-member-cache.md#复现与核对)时使用含 `d8892c9` 的基准工具。以下两条运行命令分别生成独立报告，对应最终版加长预热后的两份计划。原有 `objects` 组的批次大小和运行顺序保持不变。
 
@@ -304,6 +330,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-23](performance/2026-12-23-template-cache.md) | 小米 9 SE，ARM64 ART | 标签模板随内部代码释放，验证跨引擎对象身份、历史站点对查找耗时的影响和普通解析路径 |
 | [2026-12-22](performance/2026-12-22-member-cache.md) | 小米 9 SE，ARM64 ART | 成员缓存解除临时对象引用，比较固定读写、交替读写和计算负载，记录读取回退风险 |
 | [2026-12-22](performance/2026-12-22-identifier-cache.md) | 小米 9 SE，ARM64 ART | 标识符缓存解除局部环境引用，核对对象存活、计算分配与三版闭包查找耗时 |
 | [2026-12-22](performance/2026-12-22-sparse-array.md) | 小米 9 SE，ARM64 ART | 数组连续前缀与稀疏索引共存，核对远端写入收益、逆序填充代价与底层槽位 |
