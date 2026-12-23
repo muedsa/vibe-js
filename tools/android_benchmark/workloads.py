@@ -32,6 +32,10 @@ def cases(n):
     # n 只替换 ComputeBenchmark 的循环常量，位运算每连续 16 次恰好累加 1920。
     if n not in (10000, 20000, 50000, 100000):
         raise ValueError("不支持的计算循环次数")
+    # 全局变量在两万轮时多次遇到 ART 分配计数不递增。每批至少执行四万轮，
+    # 单轮分配较少的复合赋值再加大批次，仍逐次校验每份脚本的结果。
+    global_calls = (40000 + n - 1) // n
+    compound_calls = (50000 + n - 1) // n
     return {
         "localArithmeticLoop": Case("compute", "局部算术", 1, n * (n - 1) // 2),
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
@@ -41,9 +45,9 @@ def cases(n):
         "localUpdateLoop": Case("identifiers", "局部变量自增", 1, n),
         "compoundAssignmentLoop": Case("identifiers", "局部变量复合赋值", 1, n * (n - 1) // 2),
         "globalUpdateLoop": Case("identifiers", "全局变量自增", 1, n),
-        "globalReadLoop": Case("globals", "全局变量读取", 1, n * 10),
-        "globalWriteLoop": Case("globals", "全局变量写入", 1, 2 * (n - 1)),
-        "globalCompoundAssignmentLoop": Case("globals", "全局变量复合赋值", 1, n * (n - 1) // 2),
+        "globalReadLoop": Case("globals", "全局变量读取", global_calls, n * 10),
+        "globalWriteLoop": Case("globals", "全局变量写入", global_calls, 2 * (n - 1)),
+        "globalCompoundAssignmentLoop": Case("globals", "全局变量复合赋值", compound_calls, n * (n - 1) // 2),
         # 批量复制消除了整段临时数组。放大批次以跨过 ART 计数更新间隔，
         # 同时限制 256 KiB 场景的调用数，给逐字节复制的旧版本留出运行时间。
         "setSmall": Case("typedarray", "Uint8Array.set 64 B", 512, 42),

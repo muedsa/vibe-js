@@ -57,6 +57,10 @@ class ScheduleTest(unittest.TestCase):
 
     def test_globals_keep_original_identifier_plan_and_scale_by_iterations(self):
         spec = manifest(2)
+        self.assertEqual(next(schedule(spec, 1, ["globals"])),
+                         "aa 1 0 1 globals globalReadLoop:2:200000 globalWriteLoop:2:39998 "
+                         "globalCompoundAssignmentLoop:3:199990000")
+        self.assertEqual([case.calls for case in cases(10000).values() if case.suite == "globals"], [4, 4, 5])
         spec["iterations"] = 50000
         plan = list(schedule(spec, 1, ["identifiers", "globals"]))
         self.assertEqual(plan[2], "aa 1 0 1 globals globalReadLoop:1:500000 globalWriteLoop:1:99998 "
