@@ -119,6 +119,16 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["sparse"]))
 
+    def test_template_history_is_separate_from_parsing(self):
+        spec = manifest(2)
+        plan = list(schedule(spec, 1, ["parsing", "templates"]))
+        self.assertEqual(plan[2], "aa 1 0 1 templates templateFirst:8:1000 templateAfterSource:8:1000 "
+                                  "templateAfterParsed:8:1000")
+        del spec["harnesses"]["templates"]
+        self.assertEqual(list(schedule(spec, 1, ["parsing"])), [s for s in plan if " templates " not in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["templates"]))
+
     def test_reject_invalid_selection(self):
         for suites in ([], ["async", "async"], ["unknown"]):
             with self.assertRaises(ValueError):

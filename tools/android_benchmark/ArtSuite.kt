@@ -7,6 +7,7 @@ import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
 import benchmark.PromiseResolveBenchmark
 import benchmark.SparseArrayBenchmark
+import benchmark.TaggedTemplateBenchmark
 import benchmark.TypedArraySetBenchmark
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.value.JSNumber
@@ -27,6 +28,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
+        "templates" -> TaggedTemplateBenchmark().apply { setUp() }
         else -> error("未知基准组 $suite")
     }
 
@@ -41,6 +43,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is PromiseResolveBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
             is ParsingBenchmark -> bench.tearDown()
+            is TaggedTemplateBenchmark -> bench.tearDown()
         }
     }
 
@@ -127,6 +130,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "runSource" -> record { bench.runSource() }
                 "runParsed" -> record { bench.runParsed() }
                 "runCached" -> record { bench.runCached() }
+                else -> error(name)
+            }
+            is TaggedTemplateBenchmark -> when (name) {
+                "templateFirst" -> record { bench.templateFirst() }
+                "templateAfterSource" -> record { bench.templateAfterSource() }
+                "templateAfterParsed" -> record { bench.templateAfterParsed() }
                 else -> error(name)
             }
             else -> error("未知基准 $bench")

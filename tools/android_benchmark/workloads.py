@@ -16,6 +16,7 @@ SOURCES = {
     "closures": "ObjectEnvironmentBenchmark.kt",
     "lifecycle": "EngineLifecycleBenchmark.kt",
     "parsing": "ParsingBenchmark.kt",
+    "templates": "TaggedTemplateBenchmark.kt",
 }
 
 
@@ -81,6 +82,10 @@ def cases(n):
         "runSource": Case("parsing", "源码执行", 32, 4950),
         "runParsed": Case("parsing", "复用 AST", 32, 4950),
         "runCached": Case("parsing", "命中解析缓存", 32, 4950),
+        # 每次在同一站点求值 1000 次，返回与准备阶段模板对象相同的次数。
+        "templateFirst": Case("templates", "首个标签模板站点", 8, 1000),
+        "templateAfterSource": Case("templates", "2048 个临时源码站点后", 8, 1000),
+        "templateAfterParsed": Case("templates", "2048 个预解析站点后", 8, 1000),
     }
 
 
