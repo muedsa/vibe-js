@@ -125,7 +125,6 @@ import com.muedsa.js.runtime.value.JSSet
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSSymbol
 import com.muedsa.js.runtime.value.JSTypedArray
-import com.muedsa.js.runtime.value.JSTypedArrayType
 import com.muedsa.js.runtime.value.canonicalNumericIndexString
 import com.muedsa.js.runtime.value.JSUndefined
 import com.muedsa.js.runtime.value.JSValue
@@ -859,7 +858,7 @@ class Interpreter(
         if (index >= 0 && index.toDouble() == key.value) {
             setTypedArrayElement(base, index, value)
         } else {
-            convertTypedArrayElementValue(base, value)
+            convertAndMaybeWriteTypedArrayElement(base, value)
         }
     }
 
@@ -990,77 +989,27 @@ class Interpreter(
         if (array.buffer.isImmutable) {
             typeError("Cannot write to an immutable ArrayBuffer")
         }
-        convertAndMaybeWriteTypedArrayElement(array, index, value)
+        // 原始 Number 的 ToNumber 是恒等操作。将可能挂起的转换留给其他值和 BigInt 视图。
+        if (value is JSNumber && !array.type.isBigIntContent) {
+            array.writeNumber(index, value.value)
+        } else {
+            convertAndMaybeWriteTypedArrayElement(array, value, index)
+        }
     }
 
     /**
-     * 只执行 TypedArray 元素值转换，不写入。
-     *
-     * 规范要求 `IntegerIndexedElementSet` 先按 [[ContentType]] 执行
-     * `ToNumber`/`ToBigInt`，再判断索引是否有效。非法 numeric index 也必须有
-     * 这一步副作用，但不能写入任何元素。
-     */
-    private suspend fun convertTypedArrayElementValue(array: JSTypedArray, value: JSValue) {
-        convertAndMaybeWriteTypedArrayElement(array, index = null, value)
-    }
-
-    /**
-     * 转换元素值并在 [index] 有效时写入；index 为 null 时只转换。
-     *
-     * `stillValid` 在转换之后重新检查当前长度/越界状态，覆盖 resizable buffer
-     * 在 valueOf/toString 中收缩或增长的情况。
+     * 先按视图类型转换，再按最新边界写入。非整数等无效键用 -1，只保留转换的副作用。
+     * 非负下标不能提前过滤，valueOf 可能使缓冲区增长、收缩或分离。
      */
     private suspend fun convertAndMaybeWriteTypedArrayElement(
         array: JSTypedArray,
-        index: Int?,
         value: JSValue,
+        index: Int = -1,
     ) {
-        fun stillValid(): Boolean =
-            index != null && index >= 0 && !array.isOutOfBounds && index < array.length
-        when (array.type) {
-            JSTypedArrayType.INT8, JSTypedArrayType.UINT8,
-            JSTypedArrayType.INT16, JSTypedArrayType.UINT16,
-            JSTypedArrayType.INT32,
-            -> {
-                val converted = toInt32(value)
-                if (stillValid()) array.setIntElement(index!!, converted)
-            }
-
-            JSTypedArrayType.UINT32 -> {
-                val converted = toUint32(value)
-                if (stillValid()) array.setUint32Element(index!!, converted)
-            }
-
-            JSTypedArrayType.UINT8_CLAMPED -> {
-                val converted = toNumber(value)
-                if (stillValid()) array.setUint8ClampedElement(index!!, converted)
-            }
-
-            JSTypedArrayType.FLOAT16 -> {
-                val converted = toNumber(value)
-                if (stillValid()) array.setFloat16Element(index!!, converted)
-            }
-
-            JSTypedArrayType.FLOAT32 -> {
-                val converted = toNumber(value)
-                if (stillValid()) array.setFloat32Element(index!!, converted)
-            }
-
-            JSTypedArrayType.FLOAT64 -> {
-                val converted = toNumber(value)
-                if (stillValid()) array.setFloat64Element(index!!, converted)
-            }
-
-            // BigInt 视图：Number 值会在 ToBigInt 抛 TypeError（规范要求的隐式转换限制）
-            JSTypedArrayType.BIGINT64 -> {
-                val converted = conversions.toBigInt64(value).toInt64Bits()
-                if (stillValid()) array.setBigInt64Element(index!!, converted)
-            }
-
-            JSTypedArrayType.BIGUINT64 -> {
-                val converted = conversions.toBigUint64(value).toInt64Bits()
-                if (stillValid()) array.setBigUint64Element(index!!, converted)
-            }
+        if (array.type.isBigIntContent) {
+            array.writeBigInt(index, conversions.toBigInt(value))
+        } else {
+            array.writeNumber(index, toNumber(value))
         }
     }
 
@@ -1340,7 +1289,7 @@ class Interpreter(
                 // 返回 true；Receiver 不同时不转换、不写入。
                 JSTypedArray.IndexKey.Invalid -> {
                     if (receiver === target) {
-                        convertTypedArrayElementValue(target, value)
+                        convertAndMaybeWriteTypedArrayElement(target, value)
                     }
                     return true
                 }
@@ -2099,7 +2048,7 @@ class Interpreter(
                         if (isNonNegativeInteger) {
                             setTypedArrayElement(objectValue, numeric.toInt(), value)
                         } else {
-                            convertTypedArrayElementValue(objectValue, value)
+                            convertAndMaybeWriteTypedArrayElement(objectValue, value)
                         }
                     }
                     return

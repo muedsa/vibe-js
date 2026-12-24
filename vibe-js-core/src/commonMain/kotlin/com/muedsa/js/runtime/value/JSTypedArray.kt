@@ -1,7 +1,6 @@
 package com.muedsa.js.runtime.value
 
 import com.muedsa.js.runtime.toInt32Number
-import com.muedsa.js.runtime.toUint32Number
 import kotlin.math.floor
 
 /**
@@ -47,9 +46,9 @@ enum class JSTypedArrayType(
  *
  * 规范行为（[getOwnProperty] / [defineOwnProperty] / [deleteOwnProperty] /
  * [ownPropertyKeys]）参考 Integer-Indexed Exotic Objects：
- * - 规范数字索引字符串（"-0" 除外）走异质路径，其余键走普通属性路径；
+ * - 规范数字索引字符串（含非法下标 "-0"）走异质路径，其余键走普通属性路径；
  * - 合法索引恒为 `{ writable: true, enumerable: true, configurable: true }`；
- * - 越界或非整数索引视为"不存在"，写入静默失败（严格模式由 Interpreter 抛 TypeError）；
+ * - 越界或非整数索引视为"不存在"，赋值仍执行值转换，转换后下标无效则忽略写入；
  * - 底层缓冲区分离后 IsValidIntegerIndex 恒为 false：读取 undefined、不存在索引键，
  *   `length`/`byteLength` 访问器返回 0（访问器由 `TypedArrayBuiltins` 实现）。
  *
@@ -57,8 +56,7 @@ enum class JSTypedArrayType(
  * 私有视图，元素索引乘元素宽度即为视图内字节偏移。TypedArray 固定使用小端序。
  *
  * BigInt64Array/BigUint64Array 的 [[ContentType]] 是 BigInt：`getElement` 返回
- * [JSBigInt] 原始值，写入由调用方（解释器）先执行 ToBigInt64/ToBigUint64，
- * 再把低 64 位位模式交给 `setBigInt64Element`/`setBigUint64Element`。
+ * [JSBigInt] 原始值，写入由调用方先执行 ToBigInt，再由 [writeBigInt] 取低 64 位。
  */
 class JSTypedArray(
     prototype: JSObject?,
@@ -91,10 +89,8 @@ class JSTypedArray(
     val isOutOfBounds: Boolean
         get() {
             if (isDetached) return true
-            if (byteOffset > buffer.byteLength) return true
-            return !lengthTracking &&
-                byteOffset.toLong() + storedLength.toLong() * bytesPerElement >
-                buffer.byteLength.toLong()
+            val available = buffer.byteLength - byteOffset
+            return available < 0 || (!lengthTracking && storedLength.toLong() * bytesPerElement > available)
         }
 
     /**
@@ -103,11 +99,9 @@ class JSTypedArray(
      */
     val length: Int
         get() {
-            if (isDetached) return 0
-            if (lengthTracking) {
-                return ((buffer.byteLength - byteOffset).coerceAtLeast(0)) / bytesPerElement
-            }
-            return if (isOutOfBounds) 0 else storedLength
+            if (!lengthTracking) return if (isOutOfBounds) 0 else storedLength
+            // 分离后的 buffer.byteLength 为零。末尾不足一个元素的字节不计入长度。
+            return (buffer.byteLength - byteOffset).coerceAtLeast(0) / bytesPerElement
         }
 
     /** 是否为 length-tracking 视图。 */
@@ -173,20 +167,21 @@ class JSTypedArray(
     }
 
     // ================================================================
-    // 元素读写（调用方负责确保 index 合法）
+    // 元素读写（按访问时的视图边界检查 index）
     // ================================================================
 
     /** 按元素类型读取下标 [index] 的值。 */
     internal fun getElement(index: Int): JSValue {
         // 分离后 IsValidIntegerIndex 恒为 false，内建按规范读到 undefined；
         // 回调中途分离缓冲区的用例（如 forEach 的 callbackfn-detachbuffer）依赖该分支。
-        if (buffer.isDetached) return JSUndefined
         if (index !in 0 until length) return JSUndefined
         val byteIndex = index * bytesPerElement
         return when (type) {
-            JSTypedArrayType.INT8 -> JSNumber(view.getInt8(byteIndex).toDouble())
-            JSTypedArrayType.UINT8 -> JSNumber(view.getUint8(byteIndex).toDouble())
-            JSTypedArrayType.UINT8_CLAMPED -> JSNumber(view.getUint8(byteIndex).toDouble())
+            // 8 位整数全部命中已有的小整数缓存。
+            JSTypedArrayType.INT8 -> JSNumber.of(view.getInt8(byteIndex).toDouble())
+            JSTypedArrayType.UINT8, JSTypedArrayType.UINT8_CLAMPED ->
+                JSNumber.of(view.getUint8(byteIndex).toDouble())
+
             JSTypedArrayType.INT16 ->
                 JSNumber(view.getInt16(byteIndex, LITTLE_ENDIAN).toDouble())
 
@@ -216,46 +211,35 @@ class JSTypedArray(
         }
     }
 
-    /**
-     * 写入 1/2/4 字节整数元素（只保留低位）。
-     *
-     * 调用方已完成 ToInt32（Int8/Uint8/Int16/Uint16/Int32 共用该入口）；
-     * Uint32 走 [setUint32Element] 以保留无符号 32 位值。
-     */
-    internal fun setIntElement(index: Int, value: Int) {
-        // 分离后 Integer-Indexed [[Set]] 静默失败（规范返回 true），写入直接丢弃
-        if (buffer.isDetached) return
+    /** 调用方已完成 ToNumber。此时的 length 同时处理分离、固定视图越界和跟踪视图伸缩。 */
+    internal fun writeNumber(index: Int, value: Double) {
+        if (index !in 0 until length) return
         val byteIndex = index * bytesPerElement
         when (type) {
             JSTypedArrayType.INT8, JSTypedArrayType.UINT8 ->
-                view.setInt8(byteIndex, value)
+                view.setInt8(byteIndex, toInt32Number(value))
 
+            JSTypedArrayType.UINT8_CLAMPED -> view.setUint8(byteIndex, toUint8Clamp(value))
             JSTypedArrayType.INT16, JSTypedArrayType.UINT16 ->
-                view.setInt16(byteIndex, value, LITTLE_ENDIAN)
+                view.setInt16(byteIndex, toInt32Number(value), LITTLE_ENDIAN)
 
-            JSTypedArrayType.INT32 ->
-                view.setInt32(byteIndex, value, LITTLE_ENDIAN)
+            // 有符号和无符号视图共用低 32 位，读取时再按各自的符号解释。
+            JSTypedArrayType.INT32, JSTypedArrayType.UINT32 ->
+                view.setInt32(byteIndex, toInt32Number(value), LITTLE_ENDIAN)
 
-            else -> error("setIntElement 不支持的元素类型：$type")
+            JSTypedArrayType.FLOAT16 -> view.setFloat16(byteIndex, value, LITTLE_ENDIAN)
+            JSTypedArrayType.FLOAT32 -> view.setFloat32(byteIndex, value, LITTLE_ENDIAN)
+            JSTypedArrayType.FLOAT64 -> view.setFloat64(byteIndex, value, LITTLE_ENDIAN)
+            JSTypedArrayType.BIGINT64, JSTypedArrayType.BIGUINT64 ->
+                error("BigInt 视图不能写入 Number 值")
         }
     }
 
-    /** 写入 Uint32 元素（低 32 位）。 */
-    internal fun setUint32Element(index: Int, value: Long) {
-        if (buffer.isDetached) return
-        view.setUint32(index * bytesPerElement, value, LITTLE_ENDIAN)
-    }
-
-    /** 写入 Uint8Clamped 元素：先按 ToUint8Clamp 舍入为 0..255。 */
-    internal fun setUint8ClampedElement(index: Int, value: Double) {
-        if (buffer.isDetached) return
-        view.setUint8(index * bytesPerElement, toUint8Clamp(value))
-    }
-
-    /** 写入 Float16 元素（binary16 舍入由 [JSDataView.setFloat16] 统一完成）。 */
-    internal fun setFloat16Element(index: Int, value: Double) {
-        if (buffer.isDetached) return
-        view.setFloat16(index * bytesPerElement, value, LITTLE_ENDIAN)
+    /** ToBigInt64 与 ToBigUint64 只差数学解释，写入时均取 ToBigInt 结果的低 64 位。 */
+    internal fun writeBigInt(index: Int, value: JSBigInt) {
+        if (index !in 0 until length) return
+        check(type.isBigIntContent) { "非 BigInt 视图不能写入 BigInt 值" }
+        view.setBigInt64(index * bytesPerElement, value.toInt64Bits(), LITTLE_ENDIAN)
     }
 
     /** 正序逐字节拷贝；同一缓冲区的不同视图按规范会观察到前向覆盖。 */
@@ -297,40 +281,6 @@ class JSTypedArray(
         val targetAvailable = ((target.buffer.byteLength - target.byteOffset) / target.bytesPerElement - targetStart)
             .coerceAtLeast(0)
         return minOf(count, sourceAvailable, targetAvailable)
-    }
-
-    /** 写入 Float32 元素（binary32 舍入由 [JSDataView.setFloat32] 统一完成）。 */
-    internal fun setFloat32Element(index: Int, value: Double) {
-        if (buffer.isDetached) return
-        view.setFloat32(index * bytesPerElement, value, LITTLE_ENDIAN)
-    }
-
-    /** 写入 Float64 元素。 */
-    internal fun setFloat64Element(index: Int, value: Double) {
-        if (buffer.isDetached) return
-        view.setFloat64(index * bytesPerElement, value, LITTLE_ENDIAN)
-    }
-
-    /**
-     * 写入 BigInt64 元素。
-     *
-     * [bits] 是调用方执行 ToBigInt64 后得到的低 64 位位模式（Long 的补码形式），
-     * 因此这里不再做数值转换，直接按小端序写入 8 字节。
-     */
-    internal fun setBigInt64Element(index: Int, bits: Long) {
-        if (buffer.isDetached) return
-        view.setBigInt64(index * bytesPerElement, bits, LITTLE_ENDIAN)
-    }
-
-    /**
-     * 写入 BigUint64 元素。
-     *
-     * 与 [setBigInt64Element] 位模式完全相同：ToBigInt64 与 ToBigUint64 只差
-     * 数学解释，低 64 位字节一致。
-     */
-    internal fun setBigUint64Element(index: Int, bits: Long) {
-        if (buffer.isDetached) return
-        view.setBigUint64(index * bytesPerElement, bits, LITTLE_ENDIAN)
     }
 
     /**
@@ -438,40 +388,6 @@ class JSTypedArray(
             keys.add(key)
         }
         return keys
-    }
-
-    /** 按类型把已转换的数值写入元素（供非挂起定义入口使用）。 */
-    private fun writeNumber(index: Int, value: Double) {
-        when (type) {
-            JSTypedArrayType.INT8, JSTypedArrayType.UINT8,
-            JSTypedArrayType.INT16, JSTypedArrayType.UINT16,
-            JSTypedArrayType.INT32,
-            -> setIntElement(index, toInt32Number(value))
-
-            JSTypedArrayType.UINT32 -> setUint32Element(index, toUint32Number(value))
-            JSTypedArrayType.UINT8_CLAMPED -> setUint8ClampedElement(index, value)
-            JSTypedArrayType.FLOAT16 -> setFloat16Element(index, value)
-            JSTypedArrayType.FLOAT32 -> setFloat32Element(index, value)
-            JSTypedArrayType.FLOAT64 -> setFloat64Element(index, value)
-            // BigInt 视图不接受 Number：调用方（defineOwnProperty）已分支到 writeBigInt
-            JSTypedArrayType.BIGINT64, JSTypedArrayType.BIGUINT64 ->
-                error("BigInt 视图不能写入 Number 值")
-        }
-    }
-
-    /**
-     * 把 BigInt 写入 BigInt64/BigUint64 元素（非挂起定义入口使用）。
-     *
-     * 入参已经过 JS 侧 ToBigInt 转换，这里只需取低 64 位位模式；
-     * ToBigInt64 与 ToBigUint64 的位模式相同。
-     */
-    private fun writeBigInt(index: Int, value: JSBigInt) {
-        val bits = value.toInt64Bits()
-        when (type) {
-            JSTypedArrayType.BIGINT64 -> setBigInt64Element(index, bits)
-            JSTypedArrayType.BIGUINT64 -> setBigUint64Element(index, bits)
-            else -> error("非 BigInt 视图不能写入 BigInt 值")
-        }
     }
 }
 
