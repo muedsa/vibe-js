@@ -4806,18 +4806,19 @@ class Interpreter(
     // ================================================================
 
     /**
-     * 同步即可读出的叶节点不需要保存挂起现场。检查点始终只计一次，TDZ 等错误仍指向叶节点。
+     * 同步即可读出的叶节点及其数值运算不需要保存挂起现场。检查点始终只计一次，TDZ 等错误仍指向叶节点。
      * 让可能挂起的调用位于 try/finally 外的尾位置，避免每个表达式额外创建一层续体。
      */
     private suspend fun evaluate(expression: Expression, tail: Boolean = false): JSValue {
         val immediate = withSourceRange(expression.range) {
             checkExecutionInline()
             when (expression) {
-                is Identifier -> readIdentifierImmediate(expression)
+                is Identifier -> readIdentifierImmediate(expression, deferUninitialized = false)
                 is NumberLiteral -> JSNumber.of(expression.value)
                 is StringLiteral -> JSString(expression.value)
                 is BooleanLiteral -> JSBoolean.getJsBoolean(expression.value)
                 is NullLiteral -> JSNull
+                is BinaryOp -> evaluateNumberBinaryImmediate(expression)
                 else -> null
             }
         }
@@ -7871,6 +7872,35 @@ class Interpreter(
         }
     }
 
+    private fun canReadNumberOperands(expression: BinaryOp): Boolean {
+        // 先排除嵌套表达式，避免在必然回退时重复查找左侧绑定。
+        if (expression.left !is Identifier && expression.left !is NumberLiteral) return false
+        if (expression.right !is Identifier && expression.right !is NumberLiteral) return false
+        return when (expression.operator) {
+            "&&", "||", "in", "instanceof" -> false
+            else -> true
+        }
+    }
+
+    /** 只探测无副作用的数值。用非局部返回表示未命中，避免把 Double 装箱或占用 NaN 作为哨兵。 */
+    private inline fun numberOperand(expression: Expression, onMiss: () -> Nothing): Double =
+        when (expression) {
+            is NumberLiteral -> expression.value
+            is Identifier -> (readIdentifierImmediate(expression, deferUninitialized = true) as? JSNumber)?.value
+                ?: onMiss()
+            else -> onMiss()
+        }
+
+    private suspend inline fun evaluateNumberBinaryImmediate(expression: BinaryOp): JSValue? {
+        if (!canReadNumberOperands(expression)) return null
+        val left = numberOperand(expression.left) { return null }
+        val right = numberOperand(expression.right) { return null }
+        // 两侧都已确认无需执行用户代码。命中才按原顺序计步，回退则由各自的 evaluate 定位和计步。
+        checkExecutionInline()
+        checkExecutionInline()
+        return applyNumberBinary(expression.operator, left, right)
+    }
+
     /** 内联到求值分派中，两个操作数挂起时共用外层续体。只有短路运算的右侧可继承尾位置。 */
     private suspend inline fun evaluateBinary(expression: BinaryOp, tail: Boolean): JSValue {
         val left = evaluate(expression.left)
@@ -8134,14 +8164,15 @@ class Interpreter(
     }
 
     private suspend fun readIdentifierValue(expression: Identifier): JSValue =
-        readIdentifierImmediate(expression) ?: readIdentifierFallback(expression)
+        readIdentifierImmediate(expression, deferUninitialized = false) ?: readIdentifierFallback(expression)
 
     /** null 表示需要通过环境的内部方法解析，JS 的 undefined 和 null 都是实际命中值。 */
-    private fun readIdentifierImmediate(expression: Identifier): JSValue? {
+    private fun readIdentifierImmediate(expression: Identifier, deferUninitialized: Boolean): JSValue? {
         val lexical = currentFrame.lexicalEnv
-        val binding = resolveSlotBinding(expression, lexical)
-        if (binding != null) return readBindingValue(expression, binding)
-        return getV(lexical, expression)
+        val binding = resolveSlotBinding(expression, lexical) ?: return getV(lexical, expression)
+        // 探测阶段不提前抛出 TDZ 错误，也不能越过未初始化的绑定读取同名全局属性。
+        if (deferUninitialized && !binding.initialized) return null
+        return readBindingValue(expression, binding)
     }
 
     /**
