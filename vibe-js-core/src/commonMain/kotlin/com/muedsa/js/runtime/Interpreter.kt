@@ -2141,8 +2141,18 @@ class Interpreter(
         if (callDepth == 0 && currentCoroutineContext()[ContinuationInterceptor] !is ExecutionTrampoline) {
             return withExecutionTrampoline { callFunction(callee, thisValue, args, callRange) }
         }
+        // 保持两条分派都在尾位置，用户函数不必保存原生调用压栈与恢复所需的续体。
+        if (callee is JSFunction) return callUserFunction(callee, thisValue, args, callRange)
+        return callNonUserFunction(callee, thisValue, args, callRange)
+    }
+
+    private suspend fun callNonUserFunction(
+        callee: JSValue,
+        thisValue: JSValue,
+        args: List<JSValue>,
+        callRange: SourceRange?,
+    ): JSValue {
         return when (callee) {
-            is JSFunction -> callUserFunction(callee, thisValue, args, callRange)
             is JSNativeFunction -> withNativeCallFrame({ pushStackFrame(callee.name, callRange) }) {
                 callee.function(this, thisValue, args)
             }
@@ -2458,10 +2468,17 @@ class Interpreter(
                     environment.createVarBinding(name, value)
                 }
             }
-            currentFrame.lexicalEnv = lexicalEnv
-            currentFrame.variableEnv = lexicalEnv
-            currentFrame.inParameterInitialization = false
-            val completion = executeStatements(function.body!!.statements, false)
+            val statements = function.body!!.statements
+            val single = statements.singleOrNull()
+            // 简单函数不会是生成器。单条 return 省去列表分派，仍按 executeStatement 的位置计步。
+            val completion = if (single is ReturnStatement) {
+                withSourceRange(single.range) {
+                    checkExecutionInline()
+                    Completion.Return(evaluateReturnValue(single))
+                }
+            } else {
+                executeStatements(statements, false)
+            }
             return when (completion) {
                 is Completion.Normal -> JSUndefined
                 is Completion.Return -> completion.value
@@ -3816,20 +3833,11 @@ class Interpreter(
             is BreakStatement -> Completion.Break(statement.label)
             is ContinueStatement -> Completion.Continue(statement.label)
             is ReturnStatement -> {
-                val value = statement.value?.let {
-                    evaluate(it, tail = canUseTailCall())
-                } ?: JSUndefined
-                // 规范 13.10.1：async generator 自身的 return 表达式值先经过 Await。
-                // 必须是当前生成器体这一层：嵌套普通函数复用同一解释器实例，
-                // 它们的 return 不受 async generator 规则影响。
+                val value = evaluateReturnValue(statement)
+                // 仅 async generator 自身的 return 表达式值先经过 Await，嵌套普通函数不受影响。
                 val asyncGeneratorReturn = generatorIsAsync && statement.value != null &&
                     generatorFunction != null && currentFrame.function === generatorFunction
-                val result = if (asyncGeneratorReturn) {
-                    awaitPromiseValue(value)
-                } else {
-                    value
-                }
-                Completion.Return(result)
+                Completion.Return(if (asyncGeneratorReturn) awaitPromiseValue(value) else value)
             }
 
             is ThrowStatement -> {
@@ -3843,6 +3851,11 @@ class Interpreter(
 
             is TryStatement -> executeTry(statement)
         }
+    }
+
+    private suspend fun evaluateReturnValue(statement: ReturnStatement): JSValue {
+        val expression = statement.value ?: return JSUndefined
+        return evaluate(expression, tail = canUseTailCall())
     }
 
     /** Parser 已标记需要声明实例化的块。没有声明时也要保留 catch 参数环境和资源释放作用域。 */
@@ -6533,10 +6546,13 @@ class Interpreter(
         return OptionalChainResult(value, receiver, hasReceiver, false)
     }
 
-    private suspend fun evaluateArguments(expressions: List<Expression>): List<JSValue> {
-        // 常见 0/1/2 参数调用避免 ArrayList 分配；展开参数仍走通用收集路径。
+    // 空参数列表直接返回，避免仅为了判断参数个数创建求值续体。
+    private suspend fun evaluateArguments(expressions: List<Expression>): List<JSValue> =
+        if (expressions.isEmpty()) emptyList() else evaluateNonEmptyArguments(expressions)
+
+    private suspend fun evaluateNonEmptyArguments(expressions: List<Expression>): List<JSValue> {
+        // 常见 1/2 参数调用避免 ArrayList 分配；展开参数仍走通用收集路径。
         when (expressions.size) {
-            0 -> return emptyList()
             1 -> {
                 val expression = expressions[0]
                 if (expression !is SpreadElement) return listOf(evaluate(expression))
