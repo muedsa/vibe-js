@@ -34,11 +34,11 @@ def cases(n):
     # n 只替换 ComputeBenchmark 的循环常量，位运算每连续 16 次恰好累加 1920。
     if n not in (10000, 20000, 50000, 100000):
         raise ValueError("不支持的计算循环次数")
-    # 全局变量在两万轮时多次遇到 ART 分配计数不递增。每批至少执行四万轮，
-    # 单轮分配较少的复合赋值再加大批次，仍逐次校验每份脚本的结果。
-    global_calls = (40000 + n - 1) // n
+    # 全局变量和 TypedArray 读取在两万轮时出现过 ART 分配计数不递增。
+    # 读、写每批至少四万轮，分配较少的复合赋值再加大批次，先写后读每轮已访问两次。
+    access_calls = (40000 + n - 1) // n
     compound_calls = (50000 + n - 1) // n
-    numeric_calls = (20000 + n - 1) // n
+    mixed_calls = (20000 + n - 1) // n
     slot_sum = (n // 256) * sum(range(256)) + sum(range(n % 256))
 
     def write_checksum(mask):
@@ -50,18 +50,18 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
-        "uint8ReadLoop": Case("numeric", "Uint8Array 读取", numeric_calls, slot_sum),
-        "uint32ReadLoop": Case("numeric", "Uint32Array 读取", numeric_calls, n * 2**31 + slot_sum),
-        "uint8WriteLoop": Case("numeric", "Uint8Array 写入", numeric_calls, write_checksum(0xff)),
-        "uint32WriteLoop": Case("numeric", "Uint32Array 写入", numeric_calls, write_checksum(0xffffffff)),
-        "uint8MixedLoop": Case("numeric", "Uint8Array 先写后读", numeric_calls, 255 * n - slot_sum),
-        "uint32MixedLoop": Case("numeric", "Uint32Array 先写后读", numeric_calls, 0xffffffff * n - n * (n - 1) // 2),
+        "uint8ReadLoop": Case("numeric", "Uint8Array 读取", access_calls, slot_sum),
+        "uint32ReadLoop": Case("numeric", "Uint32Array 读取", access_calls, n * 2**31 + slot_sum),
+        "uint8WriteLoop": Case("numeric", "Uint8Array 写入", access_calls, write_checksum(0xff)),
+        "uint32WriteLoop": Case("numeric", "Uint32Array 写入", access_calls, write_checksum(0xffffffff)),
+        "uint8MixedLoop": Case("numeric", "Uint8Array 先写后读", mixed_calls, 255 * n - slot_sum),
+        "uint32MixedLoop": Case("numeric", "Uint32Array 先写后读", mixed_calls, 0xffffffff * n - n * (n - 1) // 2),
         "localReadLoop": Case("identifiers", "局部变量读取", 1, n * 10),
         "localUpdateLoop": Case("identifiers", "局部变量自增", 1, n),
         "compoundAssignmentLoop": Case("identifiers", "局部变量复合赋值", 1, n * (n - 1) // 2),
         "globalUpdateLoop": Case("identifiers", "全局变量自增", 1, n),
-        "globalReadLoop": Case("globals", "全局变量读取", global_calls, n * 10),
-        "globalWriteLoop": Case("globals", "全局变量写入", global_calls, 2 * (n - 1)),
+        "globalReadLoop": Case("globals", "全局变量读取", access_calls, n * 10),
+        "globalWriteLoop": Case("globals", "全局变量写入", access_calls, 2 * (n - 1)),
         "globalCompoundAssignmentLoop": Case("globals", "全局变量复合赋值", compound_calls, n * (n - 1) // 2),
         # 批量复制消除了整段临时数组。放大批次以跨过 ART 计数更新间隔，
         # 同时限制 256 KiB 场景的调用数，给逐字节复制的旧版本留出运行时间。

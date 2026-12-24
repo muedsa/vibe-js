@@ -113,7 +113,8 @@ class ScheduleTest(unittest.TestCase):
                     jobs = [case for name, case in cases(n).items()
                             if case.suite == "numeric" and name.startswith(f"uint{bits}")]
                     self.assertEqual([case.expected for case in jobs], [read, write, mixed])
-                    self.assertEqual([case.calls for case in jobs], [2 if n == 10000 else 1] * 3)
+                    counts = {10000: [4, 4, 2], 20000: [2, 2, 1]}
+                    self.assertEqual([case.calls for case in jobs], counts.get(n, [1, 1, 1]))
 
     def test_typedarray_batch_counts_are_independent_of_compute_iterations(self):
         spec = manifest(2)
