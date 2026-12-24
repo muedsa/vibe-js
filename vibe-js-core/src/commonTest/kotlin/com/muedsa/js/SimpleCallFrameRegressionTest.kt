@@ -29,6 +29,119 @@ class SimpleCallFrameRegressionTest {
     }
 
     @Test
+    fun `少传实参仍遮蔽外层变量且每次调用独立保留参数和接收者`() = runTest {
+        val result = script(
+            """
+            let step = 100;
+            function make(value, step, label) {
+              return () => [this.id, value += step, typeof label, delete step].join("/");
+            }
+            let label = "outer";
+            const left = { id: "a", make };
+            const right = { id: "b", make };
+            const first = left.make(1, 2);
+            const second = right.make(8, 3, 0, 4);
+            const missing = left.make(1);
+            [first(), second(), first(), missing(), step, label].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("a/3/undefined/false:b/11/number/false:a/5/undefined/false:a/NaN/undefined/false:100:outer", text(result))
+    }
+
+    @Test
+    fun `实参从左到右求值且重入和抛错不覆盖已求值的实参`() = runTest {
+        val result = script(
+            """
+            let trace = "";
+            function pack(a, b, c) {
+              return a + b + c;
+            }
+            function mark(n) {
+              trace += n;
+              if (n === "x") {
+                throw n;
+              }
+              return n;
+            }
+            const value = pack(mark("1"), pack(mark("2"), "a", "b"), mark("3"), mark("4"));
+            try {
+              pack(mark("5"), mark("x"), mark("6"));
+            } catch (e) {
+              trace += "!";
+            }
+            [value, trace, pack("a", ...["b"], "c")].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("12ab3:12345x!:abc", text(result))
+    }
+
+    @Test
+    fun `重名形参与映射参数以及默认参数中的直接 eval 分别保留绑定规则`() = runTest {
+        val result = script(
+            """
+            function duplicate(a, a) {
+              arguments[0] = 10;
+              return a;
+            }
+            function alias(a, b) {
+              arguments[1] += 4;
+              return b;
+            }
+            function defaults(a, b = eval("a += 2")) {
+              return [a, b, arguments[0]].join("/");
+            }
+            [duplicate(1, 2), alias(1, 2), defaults(3), defaults(3, 0)].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("2:6:5/5/3:3/0/3", text(result))
+    }
+
+    @Test
+    fun `单条返回语句在严格尾调用中传递新参数并保留旧闭包`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxCallDepth = 2))
+        try {
+            val result = engine.run(
+                """
+                "use strict";
+                function next(n, previous) {
+                  return n ? next(n - 1, () => n) : previous();
+                }
+                next(100);
+                """.trimIndent(),
+            )
+            assertEquals(1.0, (result as JSNumber).value)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `实参和单条返回语句各自保留执行检查点`() = runTest {
+        // 表达式语句、调用表达式、三个实参、函数入口、return 和形参读取共八步。
+        val exact = Engine(limits = EngineLimits(maxSteps = 8))
+        val short = Engine(limits = EngineLimits(maxSteps = 7))
+        try {
+            for (engine in listOf(exact, short)) {
+                engine.run(
+                    """
+                    function take(a, b, c) {
+                      return b;
+                    }
+                    """.trimIndent(),
+                )
+            }
+            val program = exact.parse("take(1, 2, 3);")
+            repeat(2) {
+                assertEquals(2.0, (exact.run(program) as JSNumber).value)
+                assertEquals(7L, assertFailsWith<ExecutionLimitException> { short.run(program) }.maxSteps)
+            }
+        } finally {
+            exact.close()
+            short.close()
+        }
+    }
+
+    @Test
     fun `无参数简单函数仍使用正确的非严格 this`() = runTest {
         val result = script(
             """
