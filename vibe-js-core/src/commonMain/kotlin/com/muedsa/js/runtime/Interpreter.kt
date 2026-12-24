@@ -2462,10 +2462,15 @@ class Interpreter(
         frame = functionFrame
         try {
             if (environment != null) {
-                for (index in function.params.indices) {
-                    val name = function.params[index].name!!
-                    val value = if (index < args.size) args[index] else JSUndefined
-                    environment.createVarBinding(name, value)
+                val slots = function.simpleParameterSlots
+                if (slots != null) {
+                    slots.bind(environment, args)
+                } else {
+                    for (index in function.params.indices) {
+                        val name = function.params[index].name!!
+                        val value = if (index < args.size) args[index] else JSUndefined
+                        environment.createVarBinding(name, value)
+                    }
                 }
             }
             val statements = function.body!!.statements

@@ -1,5 +1,6 @@
 package com.muedsa.js.runtime
 
+import com.muedsa.js.ast.Parameter
 import com.muedsa.js.runtime.exception.JSException
 import com.muedsa.js.runtime.value.JSError
 import com.muedsa.js.runtime.value.JSObject
@@ -116,6 +117,7 @@ open class DeclarativeEnvironment(
      * 因此标识符缓存可以通过名字校验安全失效。
      */
     private var slotNames: ArrayList<String>? = null
+    private var sharedSlotNames = false
     private var slotBindings: ArrayList<Binding?>? = null
     private var slotByName: HashMap<String, Int>? = null
 
@@ -124,6 +126,36 @@ open class DeclarativeEnvironment(
     // 每个名字按哈希低五位占一位。只能据此排除名字，碰撞时仍逐名检查。
     // 删除后保留该位，因为同名槽位可以复用，其他名字也可能落在同一位。
     private var slotNameBits: Int = 0
+
+    /** 简单函数在创建时已排除重名。各次调用只共享名字和过滤位，闭包捕获的绑定始终独立。 */
+    internal class SimpleParameterSlots(params: List<Parameter>) {
+        private val names: ArrayList<String>
+        private val bits: Int
+
+        init {
+            require(params.size in 1 until SLOT_INDEX_THRESHOLD)
+            names = ArrayList(params.size)
+            var mask = 0
+            for (parameter in params) {
+                val name = parameter.name!!
+                names.add(name)
+                mask = mask or slotNameBit(name)
+            }
+            bits = mask
+        }
+
+        fun bind(environment: DeclarativeEnvironment, args: List<JSValue>) {
+            val bindings = ArrayList<Binding?>(names.size)
+            for (index in names.indices) {
+                val value = if (index < args.size) args[index] else JSUndefined
+                bindings.add(Binding(value, mutable = true))
+            }
+            environment.slotNames = names
+            environment.sharedSlotNames = true
+            environment.slotNameBits = bits
+            environment.slotBindings = bindings
+        }
+    }
 
     private fun findSlot(name: String): Int? {
         val index = slotByName
@@ -151,6 +183,12 @@ open class DeclarativeEnvironment(
         }
         val existing = findSlot(name)
         if (existing == null) {
+            // 宿主可能经由闭包取得此环境。首次追加名字时分离，不能改动后续调用的槽位。
+            if (sharedSlotNames) {
+                names = ArrayList(names)
+                slotNames = names
+                sharedSlotNames = false
+            }
             val slot = bindings.size
             names.add(name)
             bindings.add(binding)

@@ -4,6 +4,7 @@ import com.muedsa.js.ast.BlockStatement
 import com.muedsa.js.ast.Expression
 import com.muedsa.js.ast.FunctionDeclaration
 import com.muedsa.js.ast.Parameter
+import com.muedsa.js.runtime.DeclarativeEnvironment
 import com.muedsa.js.runtime.Environment
 import com.muedsa.js.lexer.SourceInfo
 import com.muedsa.js.runtime.module.internal.ModuleRecord
@@ -142,7 +143,21 @@ class JSFunction(
         varDeclarations.isEmpty() &&
         functionDeclarations.isEmpty() &&
         params.all { it.name != null && !it.rest && it.defaultValue == null && it.pattern == null } &&
-        params.mapNotNull { it.name }.distinct().size == params.size
+        hasDistinctParameterNames()
+
+    // 对少量形参直接比较，创建函数时无需再为去重构造临时列表和集合。
+    private fun hasDistinctParameterNames(): Boolean = when (params.size) {
+        0, 1 -> true
+        2 -> params[0].name != params[1].name
+        3 -> params[0].name != params[1].name && params[0].name != params[2].name && params[1].name != params[2].name
+        else -> params.mapNotNull { it.name }.distinct().size == params.size
+    }
+
+    internal val simpleParameterSlots = if (canUseSimpleCall && params.size in 1..3) {
+        DeclarativeEnvironment.SimpleParameterSlots(params)
+    } else {
+        null
+    }
 
     /** 动态构造（Function/AsyncFunction）保留的源码文本，供 Function.prototype.toString 使用。 */
     var sourceText: String? = null
