@@ -40,7 +40,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 相对同轮的 `126c0ba`，TypedArray 位运算两轮共 12 组都更快，复测配对耗时下降 11.00%，累计分配下降 16.50%。纯位运算和函数调用的复测耗时变化在 A/A 波动内。局部算术的 P95 首轮降低、复测升高。
 
-#### 最新计算组复测
+#### 普通函数调用后复测
 
 **2026-12-24 · `c7ad22a` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
@@ -54,6 +54,36 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | 函数调用 | 79.9659 | 90.3092 | 26.21875 | 1.09028 | 15.9236 |
 
 相对同轮的 `d8755e5`，包含全局变量读写的双参加法三轮共 24 组都更快。追加对照的配对耗时下降 12.98%，累计分配下降 18.13%。其他三项的耗时变化都在同轮 A/A 波动内。局部算术 P95 三轮均升高，追加对照从 59.9230 升至 62.3907 ms。
+
+#### 最新计算组复测
+
+**2026-12-24 · `3e0cdab` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[表达式求值对照](performance/2026-12-24-expression-evaluation.md#配对结果)继续使用每批 1 次、每次 20,000 轮的 `compute`。本表沿用上次每进程预热 16 批、采样 12 批的口径，取 B 版 6 个对照进程。耗时和分配取中位数，GC 取均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 局部算术 | 39.6613 | 60.8542 | 10.06250 | 0.38889 | 7.5833 |
+| 位运算 | 82.2795 | 90.5204 | 21.51562 | 0.86111 | 13.4861 |
+| TypedArray 位运算 | 143.6120 | 152.9325 | 35.71875 | 1.47222 | 20.7361 |
+| 函数调用 | 72.4165 | 80.0343 | 23.01562 | 0.94444 | 12.8333 |
+
+相对同轮的 `d0755a9`，局部算术和两种位运算在四轮各有 24/24 组更快。预热 16 批时，局部算术配对耗时下降 10.90%，分配下降 24.16%，P95 从 56.6470 升至 60.8542 ms。[第 33 批的峰值](performance/2026-12-24-expression-evaluation.md#预热与尾延迟)在两轮加长预热中都重现。预热 50 批后的正式窗口内，配对耗时下降 16.32%，P95 从 54.3057 降至 43.2192 ms。
+
+### 表达式求值
+
+**2026-12-24 · `3e0cdab` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[`expressions` 组](performance/2026-12-24-expression-evaluation.md#负载与校验)复用预解析 AST。每批执行 1 次，每次循环 20,000 轮。下表取 B 版 6 个对照进程，每进程预热 32 批、采样 16 批。耗时和分配取中位数，GC 取均值。含 `await` 的操作数见[异步](#异步)。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 中间和命中小整数缓存 | 60.3864 | 69.1459 | 15.56250 | 0.63542 | 9.5000 |
+| 中间和超出缓存 | 61.7912 | 72.6063 | 16.01562 | 0.65625 | 11.6667 |
+| 大数值字面量 | 59.7288 | 68.2318 | 16.01562 | 0.65625 | 10.7292 |
+| 逻辑短路 | 67.8829 | 76.0968 | 18.31250 | 0.75000 | 11.7188 |
+
+四项三轮各有 18/18 组更快。最长预热下，三种加法相对同轮基线的配对耗时下降 17.13% 至 19.12%，分配下降 22.22% 至 23.92%。逻辑短路负载耗时下降 7.33%，循环条件和位运算也受益。不能由整段脚本的结果推断单个短路运算符提速。
 
 ### 普通函数调用
 
@@ -110,17 +140,17 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 成员读写
 
-**2026-12-22 · `3212ed2` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-24 · `3e0cdab` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-数据取自[成员读写与对象存活对照](performance/2026-12-22-member-cache.md)的加长预热复测。每次调用循环 1,000 轮。每个场景取候选版 6 个对照进程，每进程预热 30 批、采样 16 批。耗时和分配按批折算到每次调用，P95 描述批均值，GC 按调用取平均值。
+数据取自[表达式求值后的成员复测](performance/2026-12-24-expression-evaluation.md#复测绝对值)。每次调用循环 1,000 轮。每个场景取候选版 6 个对照进程，每进程预热 30 批、采样 16 批。耗时和分配按批折算到每次调用，P95 描述批均值，GC 按调用取平均值。
 
 | 场景 | 每批调用数 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
 |---|---:|---:|---:|---:|---:|---:|
-| 固定对象读取 | 40 | 2.7559 | 3.0461 | 0.72266 | 0.02891 | 0.3896 |
-| 固定对象写入 | 40 | 2.0230 | 2.1875 | 0.54688 | 0.02214 | 0.3133 |
-| 交替对象读写 | 24 | 5.7011 | 6.2986 | 1.47331 | 0.06076 | 0.8707 |
+| 固定对象读取 | 40 | 2.5589 | 2.7201 | 0.62344 | 0.02422 | 0.3716 |
+| 固定对象写入 | 40 | 1.9071 | 2.4911 | 0.46289 | 0.01849 | 0.2974 |
+| 交替对象读写 | 24 | 5.3708 | 5.7961 | 1.33594 | 0.05295 | 0.7691 |
 
-固定写入和交替读写在两轮共 12 组配对中均更快，复测耗时分别下降 13.57% 和 6.01%。固定读取有 8 组偏慢，复测慢 3.98%，在同轮 A/A 波动内。单独检查对象存活时，六种函数成员访问场景各自仍可达的 1 MiB 缓冲区从 8 个降至 0 个，显式闭包仍保留 8 个。
+相对同轮的 `d0755a9`，三项分配下降 9.33% 至 12.93%，配对耗时降幅均在同轮 A/A 波动内。固定写入的批均值 P95 首轮下降，复测从 2.1970 升至 2.4911 ms。[上次成员缓存对照](performance/2026-12-22-member-cache.md)中，六种函数成员访问场景各自仍可达的 1 MiB 缓冲区从 8 个降至 0 个，显式闭包仍保留 8 个。本轮未复测对象存活。
 
 ### 标识符与闭包
 
@@ -225,18 +255,22 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 异步
 
-**2026-12-19 · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-24 · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-本次只复测了 [`async` 组](performance/2026-12-19-promise-then.md)，[`resolve` 组](performance/2026-12-19-promise-resolve.md)保留上次基线。两组均取各自对照中候选版本预热 40 批的数据，每场景在 6 个进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+[`async` 和 `operands` 组](performance/2026-12-24-expression-evaluation.md#配对结果)沿用[上次异步对照](performance/2026-12-19-promise-then.md)的 40 批预热口径，[`resolve` 组](performance/2026-12-19-promise-resolve.md)保留 2026-12-19 的基线。每场景在 6 个对照进程中各采 20 批。耗时和分配量按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
 
 | 引擎提交 | 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
 |---|---|---:|---:|---:|---:|---:|
 | `f934df6` | 100 次 `Promise.resolve(i)` | 0.4929 | 0.8950 | 132.5 | 0.00521 | 0.0664 |
 | `f934df6` | 100 次 `Promise.resolve(已有 Promise)` | 0.3917 | 0.6855 | 123 | 0.00443 | 0.0544 |
 | `f934df6` | 100 次直接 `await i` | 1.2524 | 1.9100 | 197 | 0.00625 | 0.1151 |
-| `8bb8516` | 100 级 Promise 链 | 1.5837 | 2.9527 | 510 | 0.01927 | 0.3911 |
-| `8bb8516` | 100 次 `await Promise.resolve(i)` | 1.6905 | 2.4478 | 275 | 0.01094 | 0.1260 |
-| `8bb8516` | 1,000 个独立微任务 | 19.0202 | 35.7932 | 5,336 | 0.20000 | 7.5583 |
+| `3e0cdab` | 100 级 Promise 链 | 1.3998 | 2.8579 | 424 | 0.01458 | 0.4458 |
+| `3e0cdab` | 100 次 `await Promise.resolve(i)` | 1.7746 | 2.8625 | 262 | 0.00990 | 0.1901 |
+| `3e0cdab` | 1,000 个独立微任务 | 15.9392 | 33.2279 | 4,776 | 0.16250 | 6.3833 |
+| `3e0cdab` | 左操作数 await | 1.6782 | 2.0410 | 266.5 | 0.01068 | 0.1552 |
+| `3e0cdab` | 右操作数 await | 1.5477 | 1.9301 | 266.5 | 0.01068 | 0.1701 |
+
+五项配对耗时变化均在同轮 A/A 波动内。左右操作数挂起时分配分别下降 2.57% 和 2.60%。原 `async/await` 场景三轮批均值 P95 均升高，预热 50 批后仍从 2.3085 升至 2.4289 ms，详见[预热与尾延迟](performance/2026-12-24-expression-evaluation.md#预热与尾延迟)。
 
 ### 对象、引擎生命周期与解析
 
@@ -251,6 +285,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | 基准组 | 按顺序执行的场景 | 每批调用数 | 计时边界 |
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，循环次数由 `--iterations` 指定 |
+| [`expressions`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 中间和命中小整数缓存、超出缓存、大数值字面量、逻辑短路 | 10,000 轮时各 2，其他规模各 1 | 与 `compute` 共用 `--iterations`。改变加数的值或来源，每批至少 20,000 轮 |
 | [`calls`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部加一、0 至 3 个实参直接调用、2 个实参无形参、局部双参加法 | 20,000 轮时为 2、1、1、1、1、1、1 | 同一局部循环。无调用对照每批至少 40,000 轮，其他场景至少 20,000 轮 |
 | [`callforms`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 方法、展开、读取上次调用的闭包、递归 | 20,000 轮时各 1 | 前三项按 `--iterations` 循环，方法调用每批至少 20,000 轮。递归固定执行一次 `fib(20)` |
 | [`numeric`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 先读取，再写入，最后先写后读，每项依次测 Uint8Array、Uint32Array | 20,000 轮时为 2、2、2、2、1、1 | 与 `compute` 共用 `--iterations`。只读数据在计时外准备，写入场景计入循环后的 256 项加权校验，混合场景逐次读回求和 |
@@ -264,6 +299,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`buffers`](../vibe-js-core/src/jvmBenchmark/kotlin/ArrayBufferBenchmark.kt) | 初始 64 KiB、上限 1 MiB，256 KiB 等长转移，32 KiB 逐步扩至 256 KiB | 2,560、768、768 | 复用 AST，每次新建缓冲区与视图，计入读写、转移或扩容 |
 | [`typedarray`](../vibe-js-core/src/jvmBenchmark/kotlin/TypedArraySetBenchmark.kt) | `Uint8Array.set` 独立缓冲区 64 B、256 KiB，同一缓冲区向右重叠 64 KiB | 512、384、512 | 复用视图和 AST，每次写入源和目标的尾字节、执行复制、读取目标尾字节 |
 | [`async`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 100 级 Promise 链、100 次 `await Promise.resolve(i)`、1,000 个独立微任务 | 16、16、2 | 复用 AST，包含清空微任务和读取返回 Promise 的落定结果 |
+| [`operands`](../vibe-js-core/src/jvmBenchmark/kotlin/AsyncBenchmark.kt) | 加法左操作数挂起、右操作数挂起 | 各 32 | 每次调用 100 轮，复用 AST。每次读取返回 Promise 的落定结果，计时后逐次校验 |
 | [`resolve`](../vibe-js-core/src/jvmBenchmark/kotlin/PromiseResolveBenchmark.kt) | 包装原始值、原样返回已有 Promise、直接 `await i`，每项各 100 次 | 32、32、16 | 复用 AST，已有 Promise 在计时前创建，循环内逐次核对对象身份 |
 | [`objects`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 对象字面量、属性读取、属性写入、闭包变量查找 | 512、8、8、4 | 复用 AST，后 3 项每次调用执行 1,000 次循环 |
 | [`lifecycle`](../vibe-js-core/src/jvmBenchmark/kotlin/EngineLifecycleBenchmark.kt) | 创建引擎、创建并关闭、创建后执行 `1 + 2 * 3` 并关闭 | 各 8 | 每次新建引擎，第一项在批次计时和计数结束后关闭，后两项计入关闭成本 |
@@ -323,6 +359,19 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[表达式求值](performance/2026-12-24-expression-evaluation.md#复现与核对)时使用 `d359d79` 的基准和工具。以下五份独立计划对应总览中的基线。检查局部算术第 33 批的峰值时，另将 `compute` 的预热与采样分别改为 32 / 16 和 50 / 20，保留负数和零编号的预热记录。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py d0755a9 3e0cdab --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites compute --warmup 16 --samples 12 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites expressions --warmup 32 --samples 16 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites members --warmup 30 --samples 16 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites async --warmup 40 --samples 20 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites operands --warmup 40 --samples 20 --cycles 1
+```
 
 复测[普通函数调用](performance/2026-12-24-function-calls.md#复现与核对)时使用 `dcdcdc7` 的基准和工具。以下命令分别复现两组调用复测和追加的 12 组计算对照。首轮三组分别使用 `--warmup 6 --samples 8 --cycles 1`，计算组另有一次保持 16 批预热、12 批采样的 `--cycles 1` 复测。
 
@@ -473,6 +522,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-24](performance/2026-12-24-expression-evaluation.md) | 小米 9 SE，ARM64 ART | 简单数值二元运算、短路与挂起操作数，复核局部算术第 33 批的峰值及异步 P95 |
 | [2026-12-24](performance/2026-12-24-function-calls.md) | 小米 9 SE，ARM64 ART | 普通函数调用的续体与形参绑定，核对局部与全局循环、方法、展开、闭包、递归和算术 P95 |
 | [2026-12-24](performance/2026-12-24-typedarray-numeric.md) | 小米 9 SE，ARM64 ART | 三版对照 TypedArray 逐元素读写、位运算与整块复制，区分视图写入和通用整数转换的影响 |
 | [2026-12-23](performance/2026-12-23-collection-storage.md) | 小米 9 SE，ARM64 ART | Map 与 Set 迭代中断后的空槽回收，核对槽位数、恢复遍历、普通操作和 GC |
