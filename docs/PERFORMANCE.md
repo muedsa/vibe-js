@@ -25,6 +25,38 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 同日的[成员缓存改动后复测](performance/2026-12-22-member-cache.md#计算组复测)比较了 `b8c7e4d` 和 `3212ed2`。TypedArray 位运算两轮均少分配 5.22%，首轮的耗时改善没有在加长预热后复现。局部算术的 P95 两轮均偏高。
 
+#### 最新计算组复测
+
+**2026-12-24 · `3fcb3e4` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[三版交叉对照](performance/2026-12-24-typedarray-numeric.md#复测绝对值)沿用每次调用 20,000 轮、每批 1 次。下表取最终版 6 个对照进程，每进程预热 16 批、采样 12 批。耗时和分配取中位数，GC 按调用取均值。
+
+| 场景 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|
+| 局部算术 | 45.1887 | 60.9191 | 13.26562 | 0.52778 | 7.9028 |
+| 位运算 | 96.2165 | 104.1093 | 27.46875 | 1.15278 | 17.2222 |
+| TypedArray 位运算 | 159.5555 | 171.7879 | 41.67188 | 1.72222 | 23.5139 |
+| 函数调用 | 92.0340 | 105.7430 | 32.03125 | 1.23611 | 18.2639 |
+
+相对同轮的 `126c0ba`，TypedArray 位运算两轮共 12 组都更快，复测配对耗时下降 11.00%，累计分配下降 16.50%。纯位运算和函数调用的复测耗时变化在 A/A 波动内。局部算术的 P95 首轮降低、复测升高。
+
+### TypedArray 逐元素读写
+
+**2026-12-24 · `3fcb3e4` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[逐元素对照](performance/2026-12-24-typedarray-numeric.md#负载与校验)每次调用循环 20,000 轮，循环访问 256 个槽位。复测每场景取最终版 6 个对照进程，各预热 14 批、采样 10 批。按调用折算后，耗时和累计分配取中位数，GC 取均值。每批两次调用时 P95 描述批均值的分布。
+
+| 场景 | 调用/批 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| Uint8Array 读取 | 2 | 64.7387 | 68.8161 | 17.39062 | 0.72500 | 10.2083 |
+| Uint32Array 读取 | 2 | 65.8021 | 71.1596 | 17.85156 | 0.74167 | 10.8833 |
+| Uint8Array 写入 | 2 | 68.3824 | 72.7798 | 18.54688 | 0.78333 | 11.8667 |
+| Uint32Array 写入 | 2 | 68.7497 | 75.4104 | 18.54688 | 0.79167 | 11.8167 |
+| Uint8Array 先写后读 | 1 | 113.3564 | 121.5848 | 31.14062 | 1.35000 | 19.9667 |
+| Uint32Array 先写后读 | 1 | 114.9853 | 124.9069 | 31.59375 | 1.31667 | 18.0000 |
+
+两种视图的写入各有 12/12 组更快。复测写入耗时分别下降 12.86% 和 9.60%，累计分配分别下降 19.29% 和 15.32%。纯读取未见稳定提速。先写后读两轮都减少了分配，耗时改善各有一轮落在 A/A 波动内。
+
 ### 标签模板
 
 **2026-12-23 · `7cf765c` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -142,17 +174,17 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### TypedArray 复制
 
-**2026-12-21 · `6af1734` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+**2026-12-24 · `3fcb3e4` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
-采用[同类型复制对照](performance/2026-12-21-typedarray-set.md)中加倍批次后的复测数据。每个场景复用视图和预解析脚本，在 6 个进程中各预热 16 批、采样 12 批。耗时和累计分配按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
+本次[复制回归对照](performance/2026-12-24-typedarray-numeric.md#复测绝对值)沿用[上次同类型复制复测](performance/2026-12-21-typedarray-set.md)的批次大小。每个场景复用视图和预解析脚本，在 6 个进程中各预热 16 批、采样 12 批。耗时和累计分配按批折算到每次调用后取中位数，P95 描述批均值的分布，GC 指标按调用取平均值。
 
 | `Uint8Array.set` 场景 | 耗时中位数（ms） | P95（ms） | 分配（KiB） | GC 次数 | GC 耗时（ms） |
 |---|---:|---:|---:|---:|---:|
-| 64 B 独立复制 | 0.0438 | 0.0661 | 4.72 | 0.00022 | 0.0033 |
-| 256 KiB 独立复制 | 0.0712 | 0.0955 | 4.83 | 0.00018 | 0.0021 |
-| 64 KiB 向右重叠复制 | 0.0483 | 0.0856 | 4.81 | 0.00016 | 0.0021 |
+| 64 B 独立复制 | 0.0370 | 0.0648 | 4.06 | 0.00014 | 0.0014 |
+| 256 KiB 独立复制 | 0.0651 | 0.0879 | 4.12 | 0.00022 | 0.0031 |
+| 64 KiB 向右重叠复制 | 0.0393 | 0.0599 | 4.16 | 0.00019 | 0.0023 |
 
-两轮对照均显示 256 KiB 独立复制和 64 KiB 重叠复制耗时下降。64 B 的配对耗时降幅中位数仍在 A/A 波动范围内。
+三个脚本均包含复制前后的元素读写，复测累计分配均下降约 10%。三项复测耗时降幅均在各自的 A/A 波动内，64 B 场景正式采样后段仍明显更快。不能据此推断底层复制提速。
 
 ### 异步
 
@@ -182,6 +214,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | 基准组 | 按顺序执行的场景 | 每批调用数 | 计时边界 |
 |---|---|---|---|
 | `compute`（默认） | 局部算术、位运算、TypedArray 位运算、函数调用 | 各 1 | 复用 AST，循环次数由 `--iterations` 指定 |
+| [`numeric`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 先读取，再写入，最后先写后读，每项依次测 Uint8Array、Uint32Array | 20,000 轮时为 2、2、2、2、1、1 | 与 `compute` 共用 `--iterations`。只读数据在计时外准备，写入场景计入循环后的 256 项加权校验，混合场景逐次读回求和 |
 | [`identifiers`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部变量读取、自增、复合赋值、全局变量自增 | 各 1 | 与 `compute` 共用源码和 `--iterations`，独立启动进程 |
 | [`globals`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 全局变量读取、写入、复合赋值 | 20,000 轮时为 2、2、3 | 复用顶层 `var` 脚本的 AST。按 `--iterations` 调整每批调用数，读写各至少 40,000 轮，复合赋值至少 50,000 轮，逐次核对结果 |
 | [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
@@ -251,6 +284,17 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[TypedArray 数值运算](performance/2026-12-24-typedarray-numeric.md#复现与核对)时使用含 `6a4c014` 的场景清单。以下三条运行命令分别生成加长预热后的独立报告。首轮 `numeric` 和 `compute` 改用 `--warmup 6 --samples 8`，`typedarray` 改用 `--warmup 8 --samples 8`。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 126c0ba b5e4816 3fcb3e4 --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites numeric --warmup 14 --samples 10 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites compute --warmup 16 --samples 12 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites typedarray --warmup 16 --samples 12 --cycles 1
+```
 
 复测[Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md#复现与核对)时使用含 `8c20e1c` 的基准工具。下面的命令复现加长预热后的对照，首轮改用 `--warmup 6 --samples 8`。集合负载的轮数固定，槽位探针另行运行。
 
@@ -379,6 +423,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-24](performance/2026-12-24-typedarray-numeric.md) | 小米 9 SE，ARM64 ART | 三版对照 TypedArray 逐元素读写、位运算与整块复制，区分视图写入和通用整数转换的影响 |
 | [2026-12-23](performance/2026-12-23-collection-storage.md) | 小米 9 SE，ARM64 ART | Map 与 Set 迭代中断后的空槽回收，核对槽位数、恢复遍历、普通操作和 GC |
 | [2026-12-23](performance/2026-12-23-global-identifier-cache.md) | 小米 9 SE，ARM64 ART | 全局标识符缓存随全局对象释放，核对已删除的属性值、旧引擎、全局读写和局部变量开销 |
 | [2026-12-23](performance/2026-12-23-template-cache.md) | 小米 9 SE，ARM64 ART | 标签模板随内部代码释放，验证跨引擎对象身份、历史站点对查找耗时的影响和普通解析路径 |

@@ -122,7 +122,7 @@
 | Symbol.hasInstance | ✅ | |
 | Symbol.isConcatSpreadable / species | ✅ | |
 | Proxy 内部方法与不变量 | ✅ | 13 个 trap 覆盖属性/原型/可扩展性/调用/构造内部方法；trap 结果按规范校验不可配置属性、不可扩展 target、键集合与 get/set 约束；撤销后全部抛 TypeError；`with(proxy)`、`JSON.stringify`、`Array.isArray` 等走同一内部方法入口 |
-| TypedArray 整数索引 exotic | ✅ | 规范数字索引字符串（`"-0"` 除外）走异质路径；合法索引为可写可枚举可配置且不可删除；越界/非整数索引视为不存在、写入静默失败；分离后 `IsValidIntegerIndex` 恒为 false、索引键消失 |
+| TypedArray 整数索引 exotic | ✅ | 规范数字索引字符串走异质路径。字符串 `"-0"` 是无效索引，数字 `-0` 指向第 0 项。合法索引可写、可枚举、可配置且不可删除。对可变视图自身赋值时先转换值，转换后下标仍无效则忽略写入。分离后索引键消失 |
 | Generator 状态机 | ✅ | suspendedStart / suspendedYield / executing / completed；重入抛 TypeError；首次 `next` 前 `return`/`throw` 不执行函数体；async generator 按 FIFO 队列串行恢复 |
 | BigInt 值模型与转换 | ✅ | BigInt 原始值、装箱、`typeof`、`===`/`==`、混用 TypeError、`ToBigInt64`/`ToBigUint64` 位模式读写 |
 

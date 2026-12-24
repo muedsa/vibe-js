@@ -1,10 +1,9 @@
 # 后续路线与性能优化计划
 
-**2026-12-23 · 下一项为 P3.7 TypedArray 数值运算。** [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)已完成真机验证。接下来分别测量逐元素数值读写、函数调用和表达式求值的成本，最后用相同的混合负载核对累计收益。
+**2026-12-24 · 下一项为 P3.8 普通函数调用。** [P3.7 TypedArray 数值运算](performance/2026-12-24-typedarray-numeric.md)已完成两轮真机验证。接下来区分调用本身和全局变量读写的成本，再测表达式求值，最后用相同的混合负载核对累计收益。
 
 | 顺序 | 优先级 | 目标 | 现有证据与下一步 |
 |---|---|---|---|
-| [P3.7 TypedArray 数值运算](#p37-typedarray-数值运算) | 高 | 降低逐元素读写成本 | 分开测量纯位运算、索引读取和写入 |
 | [P3.8 普通函数调用](#p38-普通函数调用) | 高 | 降低小函数的调用成本 | 按参数数量和调用方式拆分现有基准 |
 | [P3.9 表达式求值](#p39-表达式求值) | 高 | 减少数值包装和协程续体开销 | 先定位热点，再逐项验证耗时、分配和 P95 |
 | [P4.0 综合负载验证](#34-p40-综合负载验证) | 高 | 核对多项改动叠加后的实际效果 | 用同一版基准对照起点与最终保留的引擎提交 |
@@ -63,7 +62,7 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **运行时优化** | P3.7 → P3.8 → P3.9 → P4.0 | 分别优化数值读写、函数调用和表达式求值，最后验证累计收益 |
+| **运行时优化** | P3.8 → P3.9 → P4.0 | 分别优化函数调用和表达式求值，最后验证累计收益 |
 | **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
@@ -107,13 +106,13 @@ P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密
 
 ### 3.3 解释器执行速度
 
-[上次计算组复测](performance/2026-12-22-member-cache.md#计算组复测)中，TypedArray 位运算两轮分配都下降，耗时改善只出现在首轮。函数调用也未见稳定提速，局部算术 P95 两轮偏高。以下三项先用 [ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 分离成本，再决定具体改动。[Android 场景清单](../tools/android_benchmark/workloads.py)尚未覆盖的用例需另接入真机工具。
+[本轮计算组复测](performance/2026-12-24-typedarray-numeric.md#复测绝对值)中，函数调用未见稳定提速，局部算术 P95 两轮方向不同。后续先用 [ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 分离成本，再决定具体改动。[Android 场景清单](../tools/android_benchmark/workloads.py)尚未覆盖的用例需另接入真机工具。
 
 #### P3.7 TypedArray 数值运算
 
-用 `compute` 的纯位运算和 TypedArray 位运算作对照，另测 `Uint8Array`、`Uint32Array` 的逐元素读、写与混合循环。定位数值转换、重复边界检查与包装成本。已有的 `typedarray` 组测量整块复制，单独用于回归。
+**已完成。** `b5e4816` 减少普通数字写入的协程分配和重复边界检查，复用 8 位整数包装。`3fcb3e4` 简化 32 位范围内的数值转换。[三版真机对照](performance/2026-12-24-typedarray-numeric.md)中，两种无符号视图的逐元素写入和 TypedArray 位运算各有 12/12 组更快。纯读取未见稳定提速，共享转换的独立增益仍在同轮波动内。
 
-沿用 `getV`、`putV` 与 `Conversions`。保留无效索引的值转换副作用、转换后对分离或缩放缓冲区的检查，以及字符串键、Proxy 和 BigInt 语义。
+后续用 `numeric` 复核逐元素读写和混合循环，用 `compute` 区分两类位运算并观察局部算术 P95，用 `typedarray` 单独复核整块复制。[回归测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/TypedArrayTest.kt)覆盖无效索引的值转换、转换时缩放或分离缓冲区、字符串键、Proxy 和 BigInt。
 
 #### P3.8 普通函数调用
 
@@ -155,8 +154,8 @@ P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密
 
 ### M3 运行时性能验证（持续推进）
 
-- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)。
-- 接下来逐项复核 P3.7 至 P3.9，在 P4.0 汇总保留项的实测效果和回退风险。
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.7 TypedArray 数值运算](performance/2026-12-24-typedarray-numeric.md)。
+- 接下来逐项复核 P3.8 和 P3.9，在 P4.0 汇总保留项的实测效果和回退风险。
 
 ## 5. 维护与验证方法
 
@@ -599,7 +598,7 @@ python tools/android_benchmark/run.py --help
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P3.7 至 P4.0 实验与 S5.2 复测 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P3.8 至 P4.0 实验与 S5.2 复测 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
 | 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
@@ -609,6 +608,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-24 | [P3.7 TypedArray 数值运算](performance/2026-12-24-typedarray-numeric.md)完成逐元素读写、计算与整块复制的三版对照。下一项为 P3.8 普通函数调用。 |
 | 2026-12-23 | [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)完成槽位检查与真机对照。下一项为 P3.7 TypedArray 数值运算。 |
 | 2026-12-23 | [P3.5.4 全局标识符缓存](performance/2026-12-23-global-identifier-cache.md)完成存活检查与真机读写对照。下一项为 P3.6 集合存储压缩。 |
 | 2026-12-23 | 整理 P3.5.4 至 P4.0 的实验顺序和真机验收方法。全局缓存滞留与集合空槽增长已在桌面 JVM 复现。 |

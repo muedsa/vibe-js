@@ -163,13 +163,17 @@ Proxy 不进入普通属性表查询，因此 `with(proxy)`、`JSON.stringify`�
 
 ### 6.2 TypedArray 整数索引 exotic
 
-`JSTypedArray` 不把元素放进属性表，而是直接映射到 `JSArrayBuffer` 的
-`[byteOffset, byteOffset + byteLength)`；`getOwnProperty` / `defineOwnProperty` /
-`deleteOwnProperty` / `ownPropertyKeys` 按 CanonicalNumericIndexString 分流：
-合法索引返回可写可枚举可配置的数据属性且不可删除；越界/非整数索引视为不存在，
-写入静默失败；分离后 `IsValidIntegerIndex` 恒为 false，索引键消失、读取 undefined。
-元素读写复用 `JSDataView` 的位模式组合，固定小端序；`BigInt64Array` /
-`BigUint64Array` 的 `[[ContentType]]` 为 BigInt，读写分别经过 ToBigInt64 / ToBigUint64。
+`JSTypedArray` 的元素映射到 `JSArrayBuffer` 的 `[byteOffset, byteOffset + byteLength)`。
+字符串键按 `CanonicalNumericIndexString` 分流。合法索引是可写、可枚举、可配置且不可删除的数据属性。
+负数、小数、越界及字符串 `"-0"` 等无效索引读取为 `undefined`。数字键 `-0` 指向第 0 项。
+
+对已确认的 TypedArray 和数字键，普通下标读取和简单赋值由 `Interpreter.getV` / `putV` 直接处理。
+给可变视图自身赋值时，先按元素类型做 `ToNumber` 或 `ToBigInt`，无效索引也保留转换副作用。
+Number 视图收到原始 Number 时可直接使用其数值。其他值的转换可能执行用户代码，写入前须按转换后的视图长度判断下标。
+分离或固定视图整体越界时长度为 0，长度跟踪视图只计算当前剩余的完整元素。
+
+元素读写复用 `JSDataView` 的小端字节操作。读取 8 位整数时复用 `JSNumber` 的小整数缓存。
+整数写入沿用 `Conversions` 的截断与取模规则。`BigInt64Array` 和 `BigUint64Array` 都写入低 64 位，读取时分别按有符号和无符号解释。
 
 ## 7. 严格模式
 
