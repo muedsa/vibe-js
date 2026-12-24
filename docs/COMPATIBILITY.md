@@ -42,7 +42,7 @@
 | switch（default 任意位置） | ✅ | |
 | 标签语句、带标签 break/continue | ✅ | |
 | try/catch/finally、throw | ✅ | 支持可选 catch 绑定 `catch { }` |
-| 函数声明/表达式、闭包、arguments | ✅ | 命名函数表达式内部名、参数映射（sloppy）均已支持 |
+| 函数声明/表达式、闭包、arguments | ✅ | 支持命名函数表达式内部名和非严格模式下的参数映射。重复形参名的映射有已知差异 |
 | 箭头函数（块体/表达式体、词法 this、词法 arguments） | ✅ | |
 | 默认参数、rest 参数（含解构 rest）、函数 length | ✅ | |
 | 解构：声明/赋值/for-of/函数参数/catch、默认值、嵌套、数组 rest、对象 rest | ✅ | |
@@ -112,7 +112,7 @@
 | 原型链继承（Object.create / setPrototypeOf / `__proto__`） | ✅ | |
 | getter/setter、属性描述符 | ⚠️ | JS 路径（`Object.defineProperty`/`defineProperties`/`create`）按规范校验不可配置属性的字段冲突；低层存储 API（`JSObject.defineOwnProperty`）只做存储，不做不变量二次校验 |
 | instanceof、in、delete | ✅ | |
-| arguments | ✅ | 类数组对象；sloppy 参数映射与 defineProperty 联动（不可配置/不可枚举后仍保持映射，writable:false 或改为访问器时解除；描述符层面呈现为可写数据属性） |
+| arguments | ✅ | 类数组对象。非严格模式下，简单且无重名的形参与对应索引保持映射，属性描述符呈现为可写数据属性。`defineProperty` 改为不可配置或不可枚举后仍保持映射，改为只读或访问器时解除。重复形参名见[实测差异](performance/2026-12-24-function-calls.md#正确性与已知差异) |
 | 参数环境与函数体 var 环境 | ✅ | 非简单参数下分离参数环境与 var 环境；参数初始化阶段 eval var 对参数闭包/函数体可见、同名冲突 SyntaxError、同名 var 取形参当前值 |
 | Annex B B.3.3 块级函数 | ✅ | eval/function/global code 的 var 绑定预置与求值同步、同块重复函数、skip-early-err 词法/catch 解构冲突、function code 形参/arguments 跳过、if/else 单语句函数 |
 | Annex B 其他 web-compat | ✅ | HTMLCloseComment（多行注释后/行首定界注释序列）、CallExpression 作为 sloppy 赋值/自增/for-in/of 目标（运行时 ReferenceError，逻辑赋值仍早期错误）、for-in 旧式初始化器（先于 RHS 求值一次）、非 u 正则旧式八进制数字转义 |
