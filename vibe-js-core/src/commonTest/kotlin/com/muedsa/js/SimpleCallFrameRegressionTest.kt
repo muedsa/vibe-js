@@ -3,6 +3,7 @@ package com.muedsa.js
 import com.muedsa.js.runtime.Engine
 import com.muedsa.js.runtime.EngineLimits
 import com.muedsa.js.runtime.exception.ExecutionLimitException
+import com.muedsa.js.runtime.value.JSFunction
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSValue
@@ -46,6 +47,34 @@ class SimpleCallFrameRegressionTest {
             """.trimIndent(),
         )
         assertEquals("a/3/undefined/false:b/11/number/false:a/5/undefined/false:a/NaN/undefined/false:100:outer", text(result))
+    }
+
+    @Test
+    fun `宿主为捕获环境新增绑定不污染同一函数的其他调用`() = runTest {
+        val engine = Engine()
+        try {
+            engine.run(
+                """
+                function capture(Aa, BB) {
+                  return function () {
+                    return Aa + BB + extra;
+                  };
+                }
+                var first = capture(1, 2);
+                var second = capture(3, 4);
+                """.trimIndent(),
+            )
+            val first = (engine.run("first") as JSFunction).closure
+            val second = (engine.run("second") as JSFunction).closure
+            first.createVarBinding("extra", JSNumber(10.0))
+            second.createVarBinding("other", JSNumber(100.0))
+            second.createVarBinding("extra", JSNumber(20.0))
+            assertEquals(false, first.hasOwnBinding("other"))
+            assertEquals("13:27:13", text(engine.run("[first(), second(), first()].join(':')")))
+            assertEquals(false, (engine.run("capture(5, 6)") as JSFunction).closure.hasOwnBinding("extra"))
+        } finally {
+            engine.close()
+        }
     }
 
     @Test
