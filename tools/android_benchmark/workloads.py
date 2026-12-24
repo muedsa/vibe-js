@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
+    "expressions": "ComputeBenchmark.kt",
     "calls": "ComputeBenchmark.kt",
     "callforms": "ComputeBenchmark.kt",
     "numeric": "ComputeBenchmark.kt",
@@ -15,6 +16,7 @@ SOURCES = {
     "sparse": "SparseArrayBenchmark.kt",
     "collections": "CollectionIterationBenchmark.kt",
     "async": "AsyncBenchmark.kt",
+    "operands": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
     "members": "ObjectEnvironmentBenchmark.kt",
@@ -52,6 +54,11 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
+        "cachedSumLoop": Case("expressions", "中间和命中小整数缓存", mixed_calls, 4096 + slot_sum + n),
+        "largeSumLoop": Case("expressions", "中间和超出缓存", mixed_calls, 4096 + slot_sum + n * 4096),
+        "largeLiteralLoop": Case("expressions", "大数值字面量", mixed_calls, 4096 + slot_sum + n * 4096),
+        # 偶数位置贡献 2，前 n/2 个奇数之和为 (n/2)^2。
+        "shortCircuitLoop": Case("expressions", "逻辑短路", mixed_calls, n + (n // 2) ** 2),
         # 直接调用使用相同的局部循环和常量返回值。无调用对照分配较少，加大批次。
         "localNoCallLoop": Case("calls", "局部加一（无调用）", access_calls, n),
         "localZeroArgCallLoop": Case("calls", "局部 0 实参", mixed_calls, n),
@@ -107,6 +114,8 @@ def cases(n):
         "promiseChain": Case("async", "Promise 链", 16, 100),
         "asyncAwait": Case("async", "async/await", 16, 4950),
         "microtaskStorm": Case("async", "独立微任务", 2, 1000),
+        "awaitLeftOperand": Case("operands", "左操作数 await", 32, 4950),
+        "awaitRightOperand": Case("operands", "右操作数 await", 32, 4950),
         "resolvePrimitive": Case("resolve", "Promise.resolve 原始值", 32, 99),
         "resolveExisting": Case("resolve", "Promise.resolve 已有 Promise", 32, 42),
         "awaitPrimitive": Case("resolve", "直接 await 原始值", 16, 4950),

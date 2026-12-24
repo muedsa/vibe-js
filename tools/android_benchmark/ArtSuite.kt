@@ -19,13 +19,14 @@ import kotlinx.coroutines.runBlocking
 /** 每个 ART 进程只初始化所选基准。保持 JVM 基准原有的引擎和 AST 复用边界。 */
 internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
-        "compute", "numeric", "identifiers", "globals", "calls", "callforms" -> ComputeBenchmark().apply { setUp() }
+        "compute", "numeric", "identifiers", "globals", "calls", "callforms", "expressions" ->
+            ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
         "sparse" -> SparseArrayBenchmark().apply { setUp() }
         "collections" -> CollectionIterationBenchmark().apply { setUp() }
-        "async" -> AsyncBenchmark().apply { setUp() }
+        "async", "operands" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
@@ -68,6 +69,10 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         fun measure() = when (bench) {
             is ComputeBenchmark -> when (name) {
                 "localArithmeticLoop" -> record { bench.localArithmeticLoop() }
+                "cachedSumLoop" -> record { bench.cachedSumLoop() }
+                "largeSumLoop" -> record { bench.largeSumLoop() }
+                "largeLiteralLoop" -> record { bench.largeLiteralLoop() }
+                "shortCircuitLoop" -> record { bench.shortCircuitLoop() }
                 "bitwiseLoop" -> record { bench.bitwiseLoop() }
                 "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
                 "functionCallLoop" -> record { bench.functionCallLoop() }
@@ -135,6 +140,8 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is AsyncBenchmark -> when (name) {
                 "promiseChain" -> record { bench.promiseChain().fulfilledNumber() }
                 "asyncAwait" -> record { bench.asyncAwait().fulfilledNumber() }
+                "awaitLeftOperand" -> record { bench.awaitLeftOperand().fulfilledNumber() }
+                "awaitRightOperand" -> record { bench.awaitRightOperand().fulfilledNumber() }
                 "microtaskStorm" -> record { bench.microtaskStorm().fulfilledNumber() }
                 else -> error(name)
             }

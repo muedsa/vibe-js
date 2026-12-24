@@ -33,6 +33,8 @@ open class AsyncBenchmark {
     private lateinit var engine: Engine
     private lateinit var promiseChain: Program
     private lateinit var asyncAwait: Program
+    private lateinit var awaitLeft: Program
+    private lateinit var awaitRight: Program
     private lateinit var microtaskStorm: Program
 
     @Setup
@@ -62,6 +64,8 @@ open class AsyncBenchmark {
             run();
         """.trimIndent()
         asyncAwait = engine.parse(awaitSource)
+        awaitLeft = awaitOperand("(await Promise.resolve(i)) + sum")
+        awaitRight = awaitOperand("sum + await Promise.resolve(i)")
         // 每个回调独立排队，最后一个回调返回实际完成数，不把任务串成 then 链。
         @Language("JavaScript")
         val storm = """
@@ -77,6 +81,20 @@ open class AsyncBenchmark {
         microtaskStorm = engine.parse(storm)
     }
 
+    private fun awaitOperand(@Language("JavaScript") expression: String): Program {
+        @Language("JavaScript")
+        val source = """
+            (async function () {
+              var sum = 0;
+              for (var i = 0; i < 100; i++) {
+                sum = $expression;
+              }
+              return sum;
+            })();
+        """.trimIndent()
+        return engine.parse(source)
+    }
+
     @TearDown
     open fun tearDown() = runBlocking { engine.close() }
 
@@ -85,6 +103,12 @@ open class AsyncBenchmark {
 
     @Benchmark
     fun asyncAwait(): JSValue = runBlocking { engine.run(asyncAwait) }
+
+    @Benchmark
+    fun awaitLeftOperand(): JSValue = runBlocking { engine.run(awaitLeft) }
+
+    @Benchmark
+    fun awaitRightOperand(): JSValue = runBlocking { engine.run(awaitRight) }
 
     @Benchmark
     fun microtaskStorm(): JSValue = runBlocking { engine.run(microtaskStorm) }

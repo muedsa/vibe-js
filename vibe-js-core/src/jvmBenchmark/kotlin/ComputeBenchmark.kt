@@ -49,6 +49,10 @@ open class ComputeBenchmark {
     private lateinit var engine: Engine
     private lateinit var arithmetic: Program
     private lateinit var localArithmetic: Program
+    private lateinit var cachedSum: Program
+    private lateinit var largeSum: Program
+    private lateinit var largeLiteral: Program
+    private lateinit var shortCircuit: Program
     private lateinit var bitwise: Program
     private lateinit var typedArrayBitwise: Program
     private lateinit var byteRead: Program
@@ -168,6 +172,23 @@ open class ComputeBenchmark {
               var sum = 0;
               for (var index = 0; index < $ITERATIONS; index++) {
                 sum = sum + index;
+              }
+              return sum;
+            })();
+            """.trimIndent(),
+        )
+        // 外层累加值始终超出小整数缓存，分别改变内层和的范围及右操作数的来源。
+        cachedSum = expressionSum("offset", 1)
+        largeSum = expressionSum("offset", 4096)
+        largeLiteral = expressionSum("4096", 4096)
+        shortCircuit = engine.parse(
+            """
+            (function () {
+              var sum = 0;
+              var enabled = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                enabled = index & 1;
+                sum = sum + ((enabled && index) || 2);
               }
               return sum;
             })();
@@ -454,6 +475,22 @@ open class ComputeBenchmark {
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
     }
 
+    private fun expressionSum(@Language("JavaScript") operand: String, offset: Int): Program {
+        @Language("JavaScript")
+        val source = """
+            (function (offset) {
+              var sum = 4096;
+              var term = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                term = index & 255;
+                sum = sum + (term + $operand);
+              }
+              return sum;
+            })($offset);
+        """.trimIndent()
+        return engine.parse(source)
+    }
+
     private fun localCall(@Language("JavaScript") update: String, parameters: String = ""): Program {
         @Language("JavaScript")
         val source = """
@@ -533,6 +570,18 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun localArithmeticLoop(): Double = run(localArithmetic)
+
+    @Benchmark
+    open fun cachedSumLoop(): Double = run(cachedSum)
+
+    @Benchmark
+    open fun largeSumLoop(): Double = run(largeSum)
+
+    @Benchmark
+    open fun largeLiteralLoop(): Double = run(largeLiteral)
+
+    @Benchmark
+    open fun shortCircuitLoop(): Double = run(shortCircuit)
 
     @Benchmark
     open fun bitwiseLoop(): Double = run(bitwise)

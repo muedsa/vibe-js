@@ -44,6 +44,27 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["resolve"]))
 
+    def test_binary_operands_keep_compute_and_async_plans_independent(self):
+        spec = manifest(2)
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["compute", "expressions", "async", "operands"]))
+            repeat = 2 if n == 10000 else 1
+            small = 4096 + sum((i & 255) + 1 for i in range(n))
+            large = 4096 + sum((i & 255) + 4096 for i in range(n))
+            logical = sum(i if i % 2 else 2 for i in range(n))
+            self.assertEqual(plan[2].split()[4:], [
+                "expressions", f"cachedSumLoop:{repeat}:{small}", f"largeSumLoop:{repeat}:{large}",
+                f"largeLiteralLoop:{repeat}:{large}", f"shortCircuitLoop:{repeat}:{logical}",
+            ])
+            self.assertEqual(plan[6], "aa 1 0 1 operands awaitLeftOperand:32:4950 awaitRightOperand:32:4950")
+            self.assertEqual(list(schedule(spec, 1, ["compute", "async"])),
+                             [s for s in plan if s.split()[4] in ("compute", "async")])
+        for suite in ("expressions", "operands"):
+            del spec["harnesses"][suite]
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                list(schedule(spec, 1, [suite]))
+
     def test_local_calls_and_other_forms_are_independent_of_compute(self):
         spec = manifest(2)
         for n in (10000, 20000, 50000, 100000):
