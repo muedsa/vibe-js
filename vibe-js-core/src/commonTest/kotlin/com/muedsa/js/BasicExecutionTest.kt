@@ -51,6 +51,63 @@ class BasicExecutionTest {
     }
 
     @Test
+    fun `同一二元运算随实参类型切换且保留数字边界和转换顺序`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            var trace = [];
+            function add(a, b) {
+              return a + b;
+            }
+            function operand(label, value) {
+              return {
+                [Symbol.toPrimitive](hint) {
+                  trace.push(label + hint);
+                  return value;
+                }
+              };
+            }
+            var values = [
+              add(4096, 1), add(1, "2"), add(2n, 3n),
+              add(operand("L", 4), operand("R", 5)),
+              Object.is(add(-0, -0), -0), Number.isNaN(add(NaN, 1))
+            ];
+            try {
+              add(1, 2n);
+            } catch (error) {
+              values.push(error.name);
+            }
+            values.push(add(7, 8), trace.join("/"));
+            values.join(",");
+            """.trimIndent(),
+        )
+        assertEquals("4097,12,5,9,true,true,TypeError,15,Ldefault/Rdefault", result)
+    }
+
+    @Test
+    fun `数字操作数仍按逻辑运算返回原值并检查关系运算的右侧类型`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            function check(left, right) {
+              var results = [left && right, left || right];
+              try {
+                left in right;
+              } catch (error) {
+                results.push(error.name);
+              }
+              try {
+                left instanceof right;
+              } catch (error) {
+                results.push(error.name);
+              }
+              return results.join(",");
+            }
+            check(0, 3) + "/" + check(7, 5);
+            """.trimIndent(),
+        )
+        assertEquals("0,3,TypeError,TypeError/5,7,TypeError,TypeError", result)
+    }
+
+    @Test
     fun `数值操作数转换保留求值顺序与 BigInt 混用错误`() = runTest {
         val result = TestRuntime().evalString(
             """

@@ -96,6 +96,18 @@ class RuntimeErrorStackTest {
             Triple(
                 """
                 function fail() {
+                  const left = 4096;
+                  return left + right;
+                  let right;
+                }
+                fail();
+                """.trimIndent(),
+                "3:17",
+                "ReferenceError",
+            ),
+            Triple(
+                """
+                function fail() {
                   const x = 1;
                   x = 2;
                 }

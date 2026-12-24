@@ -179,6 +179,26 @@ class RuntimeLimitsTest {
     }
 
     @Test
+    fun `嵌套二元表达式逐个扣除操作数预算且回退读取不会重复扣费`() = runTest {
+        for (left in listOf(JSNumber(4096.0), JSString("4096"))) {
+            val exact = Engine(limits = EngineLimits(maxSteps = 6))
+            val short = Engine(limits = EngineLimits(maxSteps = 5))
+            try {
+                for (engine in listOf(exact, short)) {
+                    engine.registry.defineGlobal("left", left)
+                    engine.registry.defineGlobal("right", JSNumber(1.0))
+                }
+                val source = "(left - right) + 4096;"
+                assertEquals(8191.0, assertIs<JSNumber>(exact.run(source)).value)
+                assertEquals(5L, assertFailsWith<ExecutionLimitException> { short.run(source) }.maxSteps)
+            } finally {
+                exact.close()
+                short.close()
+            }
+        }
+    }
+
+    @Test
     fun `分支和块中的短路表达式只对实际执行的语句与表达式计步`() = runTest {
         // if、条件、块、表达式语句、逻辑运算和左操作数各一步，右侧不应被求值。
         @Language("JavaScript")

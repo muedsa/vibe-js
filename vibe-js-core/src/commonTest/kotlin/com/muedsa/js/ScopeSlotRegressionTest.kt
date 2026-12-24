@@ -47,6 +47,40 @@ class ScopeSlotRegressionTest {
     }
 
     @Test
+    fun `二元表达式遇到 with 遮蔽和全局访问器时各按顺序读取一次`() = runTest {
+        val result = script(
+            """
+            var left = 3;
+            var reads = [];
+            Object.defineProperty(globalThis, "right", {
+              get() {
+                reads.push("global");
+                left = 10;
+                return 4;
+              }
+            });
+            var first = left + right;
+            function add(scope) {
+              var right = 2;
+              with (scope) {
+                return left + right;
+              }
+            }
+            var second = add({});
+            var third = add({
+              get left() {
+                reads.push("with");
+                this.right = 9;
+                return 5;
+              }
+            });
+            [first, second, third, reads.join(",")].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("7:12:14:global,with", text(result))
+    }
+
+    @Test
     fun `闭包多次调用读取同一槽位`() = runTest {
         val result = script(
             """

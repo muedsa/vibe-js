@@ -316,6 +316,28 @@ class AsyncSemanticsTest {
     }
 
     @Test
+    fun `右操作数挂起时微任务改写局部变量不影响已读取的左值`() = runTest {
+        val runtime = TestRuntime()
+        runtime.eval(
+            """
+            var events = [];
+            async function calculate() {
+              var left = 4096;
+              Promise.resolve().then(function () {
+                left = 7;
+                events.push(left);
+              });
+              var sum = left + await Promise.resolve(3);
+              events.push(sum, left + 1);
+            }
+            calculate();
+            events.push("start");
+            """.trimIndent(),
+        )
+        assertEquals("start,7,4099,8", runtime.evalString("events.join(',')"))
+    }
+
+    @Test
     fun `二元表达式跨 await 保留左操作数且恢复后仍按逻辑运算短路`() = runTest {
         val runtime = TestRuntime()
         runtime.eval(
