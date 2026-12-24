@@ -309,7 +309,11 @@ class Conversions(private val interpreter: Interpreter) {
  * 必须与 JS 可见路径（[Conversions.toUint32]）完全一致，不能重复实现。
  */
 internal fun toUint32Number(number: Double): Long {
-    if (number.isNaN() || number.isInfinite() || number == 0.0) return 0L
+    // 常见的 32 位操作数可直接向零截断并取低位。范围外仍先取模，避免转 Long 时饱和。
+    if (number >= -4294967296.0 && number <= 4294967296.0) {
+        return number.toLong() and 0xFFFFFFFFL
+    }
+    if (!number.isFinite()) return 0L
     val truncated = kotlin.math.truncate(number)
     val modulo = truncated % 4294967296.0
     val normalized = if (modulo < 0) modulo + 4294967296.0 else modulo
@@ -317,4 +321,5 @@ internal fun toUint32Number(number: Double): Long {
 }
 
 /** ToInt32 的数值入口（输入已是 ToNumber 结果）。 */
-internal fun toInt32Number(number: Double): Int = toUint32Number(number).toInt()
+internal fun toInt32Number(number: Double): Int =
+    if (number >= Int.MIN_VALUE && number <= Int.MAX_VALUE) number.toInt() else toUint32Number(number).toInt()
