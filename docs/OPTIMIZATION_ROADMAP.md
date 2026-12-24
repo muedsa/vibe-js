@@ -1,10 +1,9 @@
 # 后续路线与性能优化计划
 
-**2026-12-23 · 下一项为 P3.6 Map 与 Set 存储压缩。** [P3.5.4 全局标识符缓存](performance/2026-12-23-global-identifier-cache.md)已完成真机验证。接下来先处理集合迭代中断后的空槽增长，再分别测量数值读写、函数调用和表达式求值的成本，最后用相同的混合负载核对累计收益。
+**2026-12-23 · 下一项为 P3.7 TypedArray 数值运算。** [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)已完成真机验证。接下来分别测量逐元素数值读写、函数调用和表达式求值的成本，最后用相同的混合负载核对累计收益。
 
 | 顺序 | 优先级 | 目标 | 现有证据与下一步 |
 |---|---|---|---|
-| [P3.6 Map 与 Set 存储压缩](#p36-map-与-set-存储压缩) | 极高 | 限制迭代中断后的空槽增长 | JVM 已复现，补测长时间增删、恢复遍历和普通操作 |
 | [P3.7 TypedArray 数值运算](#p37-typedarray-数值运算) | 高 | 降低逐元素读写成本 | 分开测量纯位运算、索引读取和写入 |
 | [P3.8 普通函数调用](#p38-普通函数调用) | 高 | 降低小函数的调用成本 | 按参数数量和调用方式拆分现有基准 |
 | [P3.9 表达式求值](#p39-表达式求值) | 高 | 减少数值包装和协程续体开销 | 先定位热点，再逐项验证耗时、分配和 P95 |
@@ -64,7 +63,7 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **运行时优化** | P3.6 → P3.7 → P3.8 → P3.9 → P4.0 | 先处理集合存储，再优化执行速度，最后验证累计收益 |
+| **运行时优化** | P3.7 → P3.8 → P3.9 → P4.0 | 分别优化数值读写、函数调用和表达式求值，最后验证累计收益 |
 | **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
@@ -102,12 +101,9 @@
 
 #### P3.6 Map 与 Set 存储压缩
 
-[JSMap](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/value/JSMap.kt) 和 [JSSet](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/value/JSSet.kt) 在迭代器首次 `next()` 时登记，耗尽后注销。迭代器中途丢弃后，活跃计数可能一直阻止压缩。删除条目会清除键值引用，留下空槽。
+**已完成。** `35d733b` 用插入序号恢复游标，迭代中断后仍能回收空槽。[集合存储测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/CollectionStorageTest.kt)覆盖暂停续读、清空、删除重加、嵌套遍历和预算中断。[两轮真机对照](performance/2026-12-23-collection-storage.md)确认固定有效条目数时槽位增长受控，丢弃迭代器或提前退出后反复增删的集合再次遍历更快。
 
-桌面 JVM 探针在 `7cf765c` 上保留一个有效条目，另做 10,000 轮插入后删除。两种集合的 `storageSize()` 在普通增删和完整迭代后均为 56。只调用一次 `next()` 就丢弃迭代器，或 `for...of` 首轮即 `break` 时，均为 10,001。先在 Android 真机复核这四种路径。
-
-1. 评估稳定的插入序号与可重定位的游标，解除压缩对迭代器耗尽的依赖。扩展[集合存储测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/CollectionStorageTest.kt)，让多个暂停的迭代器在压缩后恢复遍历，检查 `clear()`、删除重加、遍历中追加、`forEach` 重入和耗尽后再次调用 `next()`。
-2. 在不同增删轮数下记录有效条目数、槽位数与后续完整遍历耗时。固定有效条目数时，空槽数不应随操作次数线性增长。同步复测普通查找和增删，保持 `size` 为 O(1)，查找和增删均摊 O(1)。长扫描与压缩要响应执行预算和取消。
+P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密集遍历的 P95，以及完整遍历后反复增删再遍历的耗时。
 
 ### 3.3 解释器执行速度
 
@@ -159,8 +155,8 @@
 
 ### M3 运行时性能验证（持续推进）
 
-- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.5.4 全局标识符缓存](performance/2026-12-23-global-identifier-cache.md)。
-- 接下来逐项复核 P3.6 至 P3.9，在 P4.0 汇总保留项的实测效果和回退风险。
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)。
+- 接下来逐项复核 P3.7 至 P3.9，在 P4.0 汇总保留项的实测效果和回退风险。
 
 ## 5. 维护与验证方法
 
@@ -603,7 +599,7 @@ python tools/android_benchmark/run.py --help
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P3.6 至 P4.0 实验与 S5.2 复测 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P3.7 至 P4.0 实验与 S5.2 复测 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
 | 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
@@ -613,6 +609,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-23 | [P3.6 Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md)完成槽位检查与真机对照。下一项为 P3.7 TypedArray 数值运算。 |
 | 2026-12-23 | [P3.5.4 全局标识符缓存](performance/2026-12-23-global-identifier-cache.md)完成存活检查与真机读写对照。下一项为 P3.6 集合存储压缩。 |
 | 2026-12-23 | 整理 P3.5.4 至 P4.0 的实验顺序和真机验收方法。全局缓存滞留与集合空槽增长已在桌面 JVM 复现。 |
 | 2026-12-18 | **S5.2 真机复测** 在小米 9 SE 上完成同版本噪声测量与三版交叉对比，见[解释器分配与协程续体优化](performance/2026-12-18.md)。 |

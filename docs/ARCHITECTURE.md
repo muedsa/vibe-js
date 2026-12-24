@@ -63,7 +63,7 @@ Lexer ──► Parser ──► AST (Program / ModuleProgram)
 | `JSProxy` | Proxy exotic 对象：只保存 target / handler / 撤销状态，trap 与不变量由解释器内部方法分派 |
 | `JSBigInt` | 任意精度整数：符号 + 32 位 limb；`MAX_RESULT_BITS = 2^24` |
 | `JSArrayBuffer` / `JSDataView` / `JSTypedArray` | 二进制存储与视图；TypedArray 是整数索引 exotic 对象，固定小端序 |
-| `JSMap` / `JSSet` | 集合存储：插入顺序数组 + SameValueZero 索引（get/set/has/delete 均摊 O(1)、size O(1)）；删除留墓碑，无活跃迭代器时压缩，配合实时迭代协议 |
+| `JSMap` / `JSSet` | [共享有序存储](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/value/OrderedCollectionStorage.kt)按插入顺序保存条目，SameValueZero 索引使查找和增删均摊 O(1)，`size` 为 O(1)。删除后空槽超过 64 个且多于有效项时压缩。游标按插入序号恢复遍历，压缩无需等待迭代器耗尽 |
 | `ClassMember` | class 方法/访问器/构造器描述，由解释器创建原型与静态方法 |
 
 ## 4. 执行流程

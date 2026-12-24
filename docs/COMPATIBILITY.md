@@ -94,7 +94,7 @@
 | ArrayBuffer / DataView / TypedArray | ✅ | ArrayBuffer（`byteLength`/`slice`/`isView`/`transfer`/`transferToImmutable`/`sliceToImmutable`/`detach`）；DataView 9 种数值 + 2 种 BigInt 读写（大小端由 `littleEndian` 参数控制）；12 种 TypedArray（含 `Float16Array`；10 种数值 + `BigInt64Array`/`BigUint64Array`，固定小端序），构造/`from`/`of`/species/迭代/`subarray`/`set`/排序查找；**支持 transfer/transferToFixedLength/immutable/resizable**（见 §6） |
 | Uint8Array base64/hex | ✅ | `fromBase64`/`fromHex`/`toBase64`/`toHex`/`setFromBase64`/`setFromHex`；支持 base64/base64url、omitPadding、lastChunkHandling（loose/strict/stop-before-partial）与部分写入 |
 | Generator / AsyncGenerator | ✅ | 同步/异步生成器、`yield`/`yield*`、`next`/`return`/`throw`、生成器方法、`%GeneratorFunction%` / `%AsyncGeneratorFunction%` 原型链；参数绑定与默认参数在调用生成器函数时完成 |
-| Map / Set / WeakMap / WeakSet | ✅ | 常用方法、迭代器协议、Map/WeakMap `getOrInsert`/`getOrInsertComputed`；SameValueZero 索引存储：get/set/has/delete 均摊 O(1)、size O(1)，墓碑在无活跃迭代器时压缩；forEach 与迭代器为实时语义（遍历期间新增可访问、删除跳过、重删重加再次访问）；Weak 版本不可迭代、支持非注册 Symbol 键，但**底层是强引用存储，未实现 GC 弱语义**（M2），不能当作长期缓存的自动清理机制 |
+| Map / Set / WeakMap / WeakSet | ✅ | 支持常用方法和 Map/WeakMap 的 `getOrInsert`、`getOrInsertComputed`。SameValueZero 索引使查找和增删均摊 O(1)。Map 和 Set 的 `size` 为 O(1)，迭代中可回收空槽。`forEach` 和迭代器跳过已删除项，按插入顺序访问追加和删除后重加的项。Weak 版本不可迭代，支持非注册 Symbol 键，但**底层是强引用存储，未实现 GC 弱语义**（M2），不能当作长期缓存的自动清理机制 |
 | Iterator | ✅ | 抽象构造器（可 extends）、`Iterator.from`/`concat`/`zip`/`zipKeyed`、helpers（含 chunks/windows/includes/join）、独立迭代器原型与 constructor/@@toStringTag 访问器 |
 | Promise | ✅ | then/catch/finally、resolve/reject/all/race/allSettled/any、allKeyed/allSettledKeyed、withResolvers/try、thenable 与循环检测 |
 | DisposableStack | ✅ | DisposableStack/AsyncDisposableStack、use/adopt/defer/move/dispose/disposeAsync、Symbol.dispose/asyncDispose 与 SuppressedError |

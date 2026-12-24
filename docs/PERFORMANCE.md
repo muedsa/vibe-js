@@ -79,6 +79,24 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 单独检查对象存活时，五组局部变量场景中仍可达的 1 MiB 缓冲区从 40 个降到 0 个。两轮闭包对照中，最终版比原版少分配约 5.54%，但 12 组配对有 8 组略慢。闭包 P95 描述批均值，不能与 `objects` 组每批 4 次的结果直接比较。
 
+### Map 与 Set
+
+**2026-12-23 · `35d733b` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+采用[集合存储复测](performance/2026-12-23-collection-storage.md#复测绝对值)的保留版数据。每场景 6 个对照进程，各预热 14 批、采样 10 批。按批折算到每次调用，耗时和分配取中位数，P95 描述批均值，GC 取均值。最后四项只计时增删完成后的遍历，每次调用对 Map 和 Set 各完整遍历 256 次。
+
+| 场景 | 每批调用数 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 普通查找 | 2 | 39.8199 | 41.9967 | 11.74219 | 0.46667 | 6.1167 |
+| 普通增删 | 2 | 26.4365 | 30.2894 | 6.89844 | 0.26667 | 3.4333 |
+| 密集遍历 | 4 | 10.0791 | 12.4945 | 2.76172 | 0.09583 | 1.3708 |
+| 完整遍历后增删 10,000 轮 | 8 | 7.5184 | 8.2451 | 1.94336 | 0.07500 | 0.9500 |
+| 丢弃后增删 1,000 轮 | 8 | 6.8975 | 7.2031 | 1.94531 | 0.07708 | 0.9750 |
+| 丢弃后增删 10,000 轮 | 8 | 6.9996 | 7.3112 | 1.94336 | 0.07292 | 1.0042 |
+| 提前退出后增删 10,000 轮 | 8 | 6.9809 | 7.5861 | 1.94336 | 0.07500 | 0.9417 |
+
+[槽位检查](performance/2026-12-23-collection-storage.md#槽位检查)中，固定一个有效条目，中断迭代后增删 100,000 轮，两个集合的槽位数各从 100,001 降至 31。两轮共 12 组对照，丢弃迭代器和提前退出后增删 10,000 轮的后续遍历耗时分别下降 83.31% 和 83.59%。普通增删多分配 0.27%。完整遍历对照在复测中慢 4.59%，接近同轮 A/A 最大波动 4.80%，需继续观察。
+
 ### 普通 `for (let …)` 循环
 
 **2026-12-22 · `3780a28` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -169,6 +187,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
+| [`collections`](../vibe-js-core/src/jvmBenchmark/kotlin/CollectionIterationBenchmark.kt) | Map 与 Set 查找、增删、密集遍历，完整遍历、丢弃迭代器（两种轮数）或提前退出后增删再遍历 | 2、2、4、8、8、8、8 | 前三项分别测 4,096 轮查找、2,048 轮增删和各 64 项遍历 16 次。后四项在计时外准备增删历史，计时内各遍历 256 次 |
 | [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
 | [`buffers`](../vibe-js-core/src/jvmBenchmark/kotlin/ArrayBufferBenchmark.kt) | 初始 64 KiB、上限 1 MiB，256 KiB 等长转移，32 KiB 逐步扩至 256 KiB | 2,560、768、768 | 复用 AST，每次新建缓冲区与视图，计入读写、转移或扩容 |
 | [`typedarray`](../vibe-js-core/src/jvmBenchmark/kotlin/TypedArraySetBenchmark.kt) | `Uint8Array.set` 独立缓冲区 64 B、256 KiB，同一缓冲区向右重叠 64 KiB | 512、384、512 | 复用视图和 AST，每次写入源和目标的尾字节、执行复制、读取目标尾字节 |
@@ -232,6 +251,15 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[Map 与 Set 存储压缩](performance/2026-12-23-collection-storage.md#复现与核对)时使用含 `8c20e1c` 的基准工具。下面的命令复现加长预热后的对照，首轮改用 `--warmup 6 --samples 8`。集合负载的轮数固定，槽位探针另行运行。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 2ab51e4 35d733b
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites collections --warmup 14 --samples 10 --cycles 1
+```
 
 复测[标签模板](performance/2026-12-23-template-cache.md#复现与核对)时使用含 `df07ded` 的基准工具。下面的命令复现加长预热后的对照，首轮改为 `--warmup 12 --samples 10`。对象存活探针和放大批次的普通解析对照单独运行。
 
@@ -351,6 +379,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-23](performance/2026-12-23-collection-storage.md) | 小米 9 SE，ARM64 ART | Map 与 Set 迭代中断后的空槽回收，核对槽位数、恢复遍历、普通操作和 GC |
 | [2026-12-23](performance/2026-12-23-global-identifier-cache.md) | 小米 9 SE，ARM64 ART | 全局标识符缓存随全局对象释放，核对已删除的属性值、旧引擎、全局读写和局部变量开销 |
 | [2026-12-23](performance/2026-12-23-template-cache.md) | 小米 9 SE，ARM64 ART | 标签模板随内部代码释放，验证跨引擎对象身份、历史站点对查找耗时的影响和普通解析路径 |
 | [2026-12-22](performance/2026-12-22-member-cache.md) | 小米 9 SE，ARM64 ART | 成员缓存解除临时对象引用，比较固定读写、交替读写和计算负载，记录读取回退风险 |
