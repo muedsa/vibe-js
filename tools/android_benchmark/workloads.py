@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
+    "calls": "ComputeBenchmark.kt",
+    "callforms": "ComputeBenchmark.kt",
     "numeric": "ComputeBenchmark.kt",
     "identifiers": "ComputeBenchmark.kt",
     "globals": "ComputeBenchmark.kt",
@@ -50,6 +52,18 @@ def cases(n):
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
+        # 直接调用使用相同的局部循环和常量返回值。无调用对照分配较少，加大批次。
+        "localNoCallLoop": Case("calls", "局部加一（无调用）", access_calls, n),
+        "localZeroArgCallLoop": Case("calls", "局部 0 实参", mixed_calls, n),
+        "localOneArgCallLoop": Case("calls", "局部 1 实参", mixed_calls, n),
+        "localTwoArgCallLoop": Case("calls", "局部 2 实参", mixed_calls, n),
+        "localThreeArgCallLoop": Case("calls", "局部 3 实参", mixed_calls, n),
+        "localExtraArgsCallLoop": Case("calls", "局部 2 实参无形参", mixed_calls, n),
+        "localAddCallLoop": Case("calls", "局部双参加法", mixed_calls, n),
+        "methodCallLoop": Case("callforms", "方法调用", mixed_calls, n),
+        "spreadCallLoop": Case("callforms", "展开调用", 1, 6 * n),
+        "capturedCallLoop": Case("callforms", "读取上次调用的闭包", 1, n * (n - 1) // 2),
+        "recursionFib": Case("callforms", "递归 fib(20)", 1, 6765),
         "uint8ReadLoop": Case("numeric", "Uint8Array 读取", access_calls, slot_sum),
         "uint32ReadLoop": Case("numeric", "Uint32Array 读取", access_calls, n * 2**31 + slot_sum),
         "uint8WriteLoop": Case("numeric", "Uint8Array 写入", access_calls, write_checksum(0xff)),

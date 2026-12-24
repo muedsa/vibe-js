@@ -73,9 +73,17 @@ open class ComputeBenchmark {
     private lateinit var zeroArgCall: Program
     private lateinit var oneArgCall: Program
     private lateinit var threeArgCall: Program
+    private lateinit var localNoCall: Program
+    private lateinit var localZeroArgCall: Program
+    private lateinit var localOneArgCall: Program
+    private lateinit var localTwoArgCall: Program
+    private lateinit var localThreeArgCall: Program
+    private lateinit var localExtraArgsCall: Program
+    private lateinit var localAddCall: Program
     private lateinit var spreadCall: Program
     private lateinit var methodCall: Program
     private lateinit var closureCreate: Program
+    private lateinit var capturedCall: Program
     private lateinit var mixed: Program
     private lateinit var recursion: Program
 
@@ -356,6 +364,14 @@ open class ComputeBenchmark {
             sum;
             """.trimIndent(),
         )
+        // 固定循环与被调函数体。额外实参对照只求值实参，不创建形参绑定。
+        localNoCall = localCall("sum + 1")
+        localZeroArgCall = localCall("sum + read()")
+        localOneArgCall = localCall("sum + read(1)", "a")
+        localTwoArgCall = localCall("sum + read(1, 2)", "a, b")
+        localThreeArgCall = localCall("sum + read(1, 2, 3)", "a, b, c")
+        localExtraArgsCall = localCall("sum + read(1, 2)")
+        localAddCall = localCall("add(sum, 1)")
         spreadCall = engine.parse(
             """
             var sum = 0;
@@ -392,6 +408,25 @@ open class ComputeBenchmark {
             0;
             """.trimIndent(),
         )
+        capturedCall = engine.parse(
+            """
+            (function () {
+              function capture(value) {
+                return function () {
+                  return value;
+                };
+              }
+              var read = capture(0);
+              var sum = 0;
+              for (var index = 1; index <= $ITERATIONS; index++) {
+                var next = capture(index);
+                sum = sum + read();
+                read = next;
+              }
+              return sum;
+            })();
+            """.trimIndent(),
+        )
         mixed = engine.parse(
             """
             var mixedReceiver = {
@@ -417,6 +452,23 @@ open class ComputeBenchmark {
             """.trimIndent(),
         )
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
+    }
+
+    private fun localCall(@Language("JavaScript") update: String, parameters: String = ""): Program {
+        @Language("JavaScript")
+        val source = """
+            (function (add) {
+              function read($parameters) {
+                return 1;
+              }
+              var sum = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                sum = $update;
+              }
+              return sum;
+            })(benchAdd);
+        """.trimIndent()
+        return engine.parse(source)
     }
 
     private fun typedRead(array: String): Program {
@@ -555,6 +607,27 @@ open class ComputeBenchmark {
     open fun threeArgCallLoop(): Double = run(threeArgCall)
 
     @Benchmark
+    open fun localNoCallLoop(): Double = run(localNoCall)
+
+    @Benchmark
+    open fun localZeroArgCallLoop(): Double = run(localZeroArgCall)
+
+    @Benchmark
+    open fun localOneArgCallLoop(): Double = run(localOneArgCall)
+
+    @Benchmark
+    open fun localTwoArgCallLoop(): Double = run(localTwoArgCall)
+
+    @Benchmark
+    open fun localThreeArgCallLoop(): Double = run(localThreeArgCall)
+
+    @Benchmark
+    open fun localExtraArgsCallLoop(): Double = run(localExtraArgsCall)
+
+    @Benchmark
+    open fun localAddCallLoop(): Double = run(localAddCall)
+
+    @Benchmark
     open fun spreadCallLoop(): Double = run(spreadCall)
 
     @Benchmark
@@ -562,6 +635,9 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun closureCreateLoop(): Double = run(closureCreate)
+
+    @Benchmark
+    open fun capturedCallLoop(): Double = run(capturedCall)
 
     @Benchmark
     open fun mixedLoop(): Double = run(mixed)

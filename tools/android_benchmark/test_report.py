@@ -44,6 +44,27 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["resolve"]))
 
+    def test_local_calls_and_other_forms_are_independent_of_compute(self):
+        spec = manifest(2)
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["compute", "calls", "callforms"]))
+            repeat = 2 if n == 10000 else 1
+            self.assertEqual(plan[2].split()[4:], [
+                "calls", f"localNoCallLoop:{max(1, 40000 // n)}:{n}",
+                *(f"local{kind}CallLoop:{repeat}:{n}" for kind in
+                  ("ZeroArg", "OneArg", "TwoArg", "ThreeArg", "ExtraArgs", "Add")),
+            ])
+            self.assertEqual(plan[4].split()[4:], [
+                "callforms", f"methodCallLoop:{repeat}:{n}", f"spreadCallLoop:1:{n * 6}",
+                f"capturedCallLoop:1:{sum(range(n))}", "recursionFib:1:6765",
+            ])
+            self.assertEqual(list(schedule(spec, 1, ["compute"])), [s for s in plan if " compute " in s])
+        for suite in ("calls", "callforms"):
+            del spec["harnesses"][suite]
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                list(schedule(spec, 1, [suite]))
+
     def test_identifiers_share_compute_iterations_but_keep_separate_processes(self):
         spec = manifest(2)
         spec["iterations"] = 10000
@@ -239,6 +260,13 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("async 组每次调用循环", result)
         self.assertIn("全局变量读取 | 36 | 2 | 2.0000 | 3.0000 | 1.00000", result)
         self.assertIn("全局变量复合赋值 | 36 | 3 | 2.0000 | 3.0000 | 1.00000", result)
+
+    def test_recursion_has_fixed_input_independent_of_loop_scale(self):
+        self.prepare_log(suites=["calls", "callforms"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("calls 组每次调用循环 20000 次", result)
+        self.assertIn("callforms 组每次调用执行一次 fib(20) 或循环 20000 次", result)
 
     def test_compare_versions_by_slot_even_when_order_reverses(self):
         self.prepare_log(2)

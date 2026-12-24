@@ -19,7 +19,7 @@ import kotlinx.coroutines.runBlocking
 /** 每个 ART 进程只初始化所选基准。保持 JVM 基准原有的引擎和 AST 复用边界。 */
 internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
-        "compute", "numeric", "identifiers", "globals" -> ComputeBenchmark().apply { setUp() }
+        "compute", "numeric", "identifiers", "globals", "calls", "callforms" -> ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
@@ -71,6 +71,17 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "bitwiseLoop" -> record { bench.bitwiseLoop() }
                 "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
                 "functionCallLoop" -> record { bench.functionCallLoop() }
+                "localNoCallLoop" -> record { bench.localNoCallLoop() }
+                "localZeroArgCallLoop" -> record { bench.localZeroArgCallLoop() }
+                "localOneArgCallLoop" -> record { bench.localOneArgCallLoop() }
+                "localTwoArgCallLoop" -> record { bench.localTwoArgCallLoop() }
+                "localThreeArgCallLoop" -> record { bench.localThreeArgCallLoop() }
+                "localExtraArgsCallLoop" -> record { bench.localExtraArgsCallLoop() }
+                "localAddCallLoop" -> record { bench.localAddCallLoop() }
+                "methodCallLoop" -> record { bench.methodCallLoop() }
+                "spreadCallLoop" -> record { bench.spreadCallLoop() }
+                "capturedCallLoop" -> record { bench.capturedCallLoop() }
+                "recursionFib" -> record { bench.recursionFib() }
                 "uint8ReadLoop" -> record { bench.uint8ReadLoop() }
                 "uint32ReadLoop" -> record { bench.uint32ReadLoop() }
                 "uint8WriteLoop" -> record { bench.uint8WriteLoop() }
