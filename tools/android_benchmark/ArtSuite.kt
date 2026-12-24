@@ -31,6 +31,15 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
+        "mixed" -> ParsingBenchmark().apply { prepareMixed() }
+        "csv", "base64" -> {
+            // 仅在真机适配器初始化时取出固定语料。解析、执行和缓存命中仍由 ParsingBenchmark 分别测量。
+            val stream = checkNotNull(ArtSuite::class.java.getResourceAsStream("/libraries/$suite.js"))
+            val library = stream.bufferedReader().use { it.readText() }
+            ParsingBenchmark().apply {
+                if (suite == "csv") prepareCsv(library) else prepareBase64(library)
+            }
+        }
         "templates" -> TaggedTemplateBenchmark().apply { setUp() }
         else -> error("未知基准组 $suite")
     }
@@ -167,9 +176,9 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             }
             is ParsingBenchmark -> when (name) {
                 "parseOnly" -> record { bench.parseOnly().body.size.toDouble() }
-                "runSource" -> record { bench.runSource() }
-                "runParsed" -> record { bench.runParsed() }
-                "runCached" -> record { bench.runCached() }
+                "runSource", "mixedSource", "csvSource", "base64Source" -> record { bench.runSource() }
+                "runParsed", "mixedParsed", "csvParsed", "base64Parsed" -> record { bench.runParsed() }
+                "runCached", "mixedCached", "csvCached", "base64Cached" -> record { bench.runCached() }
                 else -> error(name)
             }
             is TaggedTemplateBenchmark -> when (name) {

@@ -1,13 +1,18 @@
 """使用合成日志校验计划、拒收条件与统计单位，不依赖手机或 SDK。"""
 
+import base64
 import csv
+import hashlib
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import build_dex
 import report
-from workloads import SOURCES, cases, schedule
+from workloads import LIBRARIES, SOURCES, cases, schedule
 
 
 def manifest(versions=1):
@@ -16,6 +21,51 @@ def manifest(versions=1):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_integrated_workloads_same_input_in_all_modes(self):
+        # 由 Python 的标准库和独立求和公式核对每次调用的结果，避免复用被测 JS 实现。
+        rows = [[str(i), f'item,"{i}"', f'组{i % 8}'] for i in range(64)]
+        text = io.StringIO()
+        csv.writer(text, lineterminator="\n").writerows(rows)
+        csv_sum = len(text.getvalue().rstrip("\n")) + sum(
+            (i + 1) * (i + len(item) + len(group)) for i, (_, item, group) in enumerate(rows))
+        data = bytes((31 * i + 17) % 256 for i in range(512))
+        binary_sum = len(base64.b64encode(data)) + sum(i * v for i, v in enumerate(data, 1))
+        mixed_sum = 4 * sum(range(2048)) + 5 * 2048 + 8 * sum(range(256))
+        mixed_sum += sum(i * v for i, v in enumerate(range(2048 - 64, 2048), 1))
+        spec = dict(manifest(2), libraries=LIBRARIES)
+        for suite, calls, expected in (("mixed", 1, mixed_sum), ("csv", 3, csv_sum), ("base64", 5, binary_sum)):
+            plan = list(schedule(spec, 1, [suite]))
+            self.assertEqual(len(plan), 24)
+            self.assertEqual(plan[0].split()[4:], [suite, *(
+                f"{suite}{mode}:{calls}:{expected}" for mode in ("Parsed", "Source", "Cached")
+            )])
+            self.assertEqual(plan, list(schedule(dict(spec, iterations=100000), 1, [suite])))
+        self.assertEqual(list(schedule(spec, 1, ["parsing"])), list(schedule(manifest(2), 1, ["parsing"])))
+
+    def test_library_inputs_require_the_pinned_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            spec = dict(file="sample.js", url="https://example.org/sample.js",
+                        sha256=hashlib.sha256(b"sample").hexdigest())
+            with patch.object(build_dex, "LIBRARIES", {"sample": spec}):
+                with self.assertRaises(FileNotFoundError):
+                    build_dex.library_inputs(directory)
+                (directory / "sample.js").write_bytes(b"different")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    build_dex.library_inputs(directory)
+                (directory / "sample.js").write_bytes(b"sample")
+                self.assertEqual(build_dex.library_inputs(directory), {"sample": b"sample"})
+
+    def test_reject_unpinned_or_changed_library_manifest(self):
+        for suite, info in LIBRARIES.items():
+            for entry in (None, dict(info, sha256="wrong"), dict(info, url="wrong")):
+                spec = dict(manifest(), libraries={suite: entry})
+                with self.assertRaisesRegex(ValueError, "--libraries"):
+                    list(schedule(spec, 1, [suite]))
+            with self.assertRaisesRegex(ValueError, "--libraries"):
+                list(schedule(manifest(), 1, [suite]))
+        self.assertEqual(len(list(schedule(manifest(), 1, ["mixed"]))), 12)
+
     def test_legacy_compute(self):
         old = manifest()
         del old["harnesses"]
@@ -240,6 +290,8 @@ class ReportTest(unittest.TestCase):
         spec = manifest(versions)
         if suites is None:
             suites = ["async", "lifecycle"]
+        if set(suites) & LIBRARIES.keys():
+            spec["libraries"] = LIBRARIES
         plan = list(schedule(spec, 1, suites))
         self.config = dict(manifest=spec, cpu=7, cycles=1, warmup=1, samples=3, suites=suites, plan=plan)
         battery = 'BATTERY {"percentage":80,"plugged":"UNPLUGGED"}'
@@ -272,6 +324,20 @@ class ReportTest(unittest.TestCase):
             pairs = list(csv.DictReader(file))
         self.assertEqual(len(pairs), 6 * 6)
         self.assertTrue(all(float(pair["aa_abs_pct"]) == 0 for pair in pairs))
+
+    def test_integrated_report_identifies_library_and_cache_and_rejects_bad_results(self):
+        self.prepare_log(versions=2, suites=["mixed", "csv", "base64"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("源码缓存命中", result)
+        self.assertIn("2,048", result)
+        for info in LIBRARIES.values():
+            self.assertIn(info["url"], result)
+            self.assertIn(info["sha256"], result)
+        self.assertIn("d3-dsv · 源码无缓存 | 36 | 3 | 2.0000", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",111444,3", ",111443,3", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
 
     def test_global_batches_report_iterations_per_call(self):
         self.prepare_log(suites=["globals", "async"])

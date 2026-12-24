@@ -2,6 +2,20 @@
 
 from typing import NamedTuple
 
+# 复用 librarySmoke 的固定语料。缺文件或内容不匹配时不允许替换版本继续测量。
+LIBRARIES = {
+    "csv": {
+        "file": "d3-dsv.js",
+        "url": "https://cdn.jsdelivr.net/npm/d3-dsv@3.0.1/dist/d3-dsv.min.js",
+        "sha256": "22bcd87366b79d391fbe0032a309bf58a98819d54230271c70fb73f98db2e952",
+    },
+    "base64": {
+        "file": "base64-js.js",
+        "url": "https://cdn.jsdelivr.net/npm/base64-js@1.5.1/base64js.min.js",
+        "sha256": "d2e82495607abf54f16e21de04d90ba9ce1605451667d88425babece988f148b",
+    },
+}
+
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
     "expressions": "ComputeBenchmark.kt",
@@ -23,6 +37,9 @@ SOURCES = {
     "closures": "ObjectEnvironmentBenchmark.kt",
     "lifecycle": "EngineLifecycleBenchmark.kt",
     "parsing": "ParsingBenchmark.kt",
+    "mixed": "ParsingBenchmark.kt",
+    "csv": "ParsingBenchmark.kt",
+    "base64": "ParsingBenchmark.kt",
     "templates": "TaggedTemplateBenchmark.kt",
 }
 
@@ -136,6 +153,17 @@ def cases(n):
         "runSource": Case("parsing", "源码执行", 32, 4950),
         "runParsed": Case("parsing", "复用 AST", 32, 4950),
         "runCached": Case("parsing", "命中解析缓存", 32, 4950),
+        # 同一套输入分别执行预解析 AST、禁用缓存的源码、命中缓存的源码。
+        # 校验值独立于计算组循环次数。短库负载合并多次调用以跨过 ART 分配计数更新间隔。
+        "mixedParsed": Case("mixed", "混合脚本 · 复用 AST", 1, 12869952),
+        "mixedSource": Case("mixed", "混合脚本 · 源码无缓存", 1, 12869952),
+        "mixedCached": Case("mixed", "混合脚本 · 缓存命中", 1, 12869952),
+        "csvParsed": Case("csv", "d3-dsv · 复用 AST", 3, 111444),
+        "csvSource": Case("csv", "d3-dsv · 源码无缓存", 3, 111444),
+        "csvCached": Case("csv", "d3-dsv · 缓存命中", 3, 111444),
+        "base64Parsed": Case("base64", "base64-js · 复用 AST", 5, 16864172),
+        "base64Source": Case("base64", "base64-js · 源码无缓存", 5, 16864172),
+        "base64Cached": Case("base64", "base64-js · 缓存命中", 5, 16864172),
         # 每次在同一站点求值 1000 次，返回与准备阶段模板对象相同的次数。
         "templateFirst": Case("templates", "首个标签模板站点", 8, 1000),
         "templateAfterSource": Case("templates", "2048 个临时源码站点后", 8, 1000),
@@ -151,6 +179,9 @@ def select(manifest, suites):
             raise ValueError("旧 DEX 只支持 compute，请重新构建")
     elif not set(suites) <= manifest["harnesses"].keys():
         raise ValueError("构建清单缺少所选基准的源码摘要")
+    for suite in suites:
+        if suite in LIBRARIES and manifest.get("libraries", {}).get(suite) != LIBRARIES[suite]:
+            raise ValueError(f"{suite} 缺少匹配的真实库，请用 --libraries 重新构建")
     catalog = cases(manifest["iterations"])
     return {name: case for suite in suites for name, case in catalog.items() if case.suite == suite}
 

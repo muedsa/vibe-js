@@ -9,7 +9,7 @@ from itertools import combinations
 from pathlib import Path
 from statistics import mean, median
 
-from workloads import SOURCES, schedule, select
+from workloads import LIBRARIES, SOURCES, schedule, select
 
 METRICS = ("ns", "bytes", "gc", "gc_ms", "blocking_gc", "blocking_ms", "result")
 
@@ -112,6 +112,15 @@ def summary(folder):
     compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
     if "callforms" in suites:
         compute += f"callforms 组每次调用执行一次 fib(20) 或循环 {iterations} 次。"
+    if set(suites) & {"mixed", *LIBRARIES}:
+        compute += ("综合负载各组按复用 AST、源码无缓存、源码缓存命中的顺序执行。"
+                    "最后一项在预热时填充缓存。组内后续场景沿用进程状态，按同一场景跨版本比较。")
+    if "mixed" in suites:
+        compute += "混合脚本每次循环 2,048 轮，保留 64 个 Map 和 Set 条目。"
+    for suite in suites:
+        if suite in LIBRARIES:
+            spec = config["manifest"]["libraries"][suite]
+            compute += f"\n\n{suite} 使用 {spec['url']}，SHA-256 为 `{spec['sha256']}`。每次调用包含库初始化。"
 
     def temperatures(sensor):
         values = [r[f"{edge}_{sensor}_mC"] / 1000 for r in forks for edge in ("start", "end")]

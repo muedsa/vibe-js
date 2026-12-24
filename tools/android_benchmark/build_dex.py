@@ -12,7 +12,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from workloads import SOURCES
+from workloads import LIBRARIES, SOURCES
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -37,7 +37,21 @@ def jar(group, artifact, version):
     return matches[0]
 
 
-def build(refs, iterations):
+def library_inputs(directory):
+    inputs = {}
+    for suite, info in LIBRARIES.items():
+        path = directory / info["file"]
+        if not path.is_file():
+            raise FileNotFoundError(f"缺少 {path}，请先准备真实库语料 {info['url']}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != info["sha256"]:
+            raise ValueError(f"{path} 与固定版本 {info['url']} 的 SHA-256 不符")
+        inputs[suite] = data
+    return inputs
+
+
+def build(refs, iterations, libraries=False):
+    inputs = library_inputs(ROOT / "vibe-js-conformance/corpus/libraries") if libraries else {}
     revisions = [git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
                  for ref in refs]
     if len(set(revisions)) != len(refs):
@@ -108,6 +122,8 @@ def build(refs, iterations):
         build_tools=d8.parents[1].name, min_api=35, probe=sha(probe), adapter=sha(adapter),
         harnesses={suite: sha(path) for suite, path in snapshots.items()},
         runtime={jar.name: sha(jar) for jar in runtime}, builds=[])
+    if inputs:
+        manifest["libraries"] = LIBRARIES
     for index, (rev, engine) in enumerate(zip(revisions, engines)):
         target = out / f"{index}.zip"
         print(f"D8 {rev} -> {target.name}", flush=True)
@@ -115,6 +131,11 @@ def build(refs, iterations):
         run(*java, "-cp", d8, "com.android.tools.r8.D8", "--release", "--min-api", "35", "--lib", android,
             "--classpath", annotations[0], "--classpath", annotations[1], "--output", target, engine,
             harness, *sorted(out.glob("ArtBenchmark*.class")), *runtime)
+        if inputs:
+            # 将同一份库字节随 DEX 一起校验和传输。固定 ZIP 时间戳，避免将本机时间混入摘要。
+            with zipfile.ZipFile(target, "a") as archive:
+                for suite, data in inputs.items():
+                    archive.writestr(zipfile.ZipInfo(f"libraries/{suite}.js"), data)
         manifest["builds"].append(dict(commit=rev, sha256=sha(target)))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
     return out
@@ -124,7 +145,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("refs", nargs="+", help="依次给出 1 至 3 个 Git 提交，单个提交仅用于 A/A")
     parser.add_argument("--iterations", type=int, choices=[10000, 20000, 50000, 100000], default=20000)
+    parser.add_argument("--libraries", action="store_true", help="校验并打包 csv 和 base64 组的本地固定版本语料")
     args = parser.parse_args()
     if len(args.refs) > 3:
         parser.error("最多传入 3 个版本")
-    print(build(args.refs, args.iterations))
+    print(build(args.refs, args.iterations, args.libraries))
