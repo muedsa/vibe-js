@@ -60,6 +60,62 @@ class TypedArrayTest {
     }
 
     @Test
+    fun `整数视图按元素宽度截断小数和溢出值并与位运算结果一致`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const bytes = new Uint8Array(1);
+            const signed = new Int32Array(1);
+            const words = new Uint32Array(signed.buffer);
+            const cases = [
+              [-0, 0], [NaN, 0], [Infinity, 0], [-Infinity, 0],
+              [255.9, 255], [-1.9, 4294967295], [-0.9, 0],
+              [2147483647.9, 2147483647], [2147483648, 2147483648],
+              [-2147483648.9, 2147483648], [-2147483649, 2147483647],
+              [4294967295.9, 4294967295], [4294967296, 0], [-4294967297.9, 4294967295],
+              [9007199254740991, 4294967295], [1e100, 0]
+            ];
+            const errors = [];
+            for (const [value, expected] of cases) {
+              const expectedSigned = expected >= 2147483648 ? expected - 4294967296 : expected;
+              bytes[0] = value;
+              words[0] = value;
+              if (!Object.is(words[0], expected) || bytes[0] !== expected % 256 ||
+                  signed[0] !== expectedSigned || (value >>> 0) !== expected || (value | 0) !== expectedSigned) {
+                errors.push(value);
+              }
+              signed[0] = 0;
+              signed[0] = value;
+              if (words[0] !== expected) {
+                errors.push(value);
+              }
+            }
+            errors.join(",");
+            """.trimIndent(),
+        )
+        assertEquals("", result)
+    }
+
+    @Test
+    fun `浮点视图的数字下标保留负零及非有限数且整数零恒为正零`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const checks = [];
+            for (const Ctor of [Float16Array, Float32Array, Float64Array]) {
+              const array = new Ctor(1);
+              for (const value of [-0, 0, NaN, Infinity, -Infinity, -1.5]) {
+                array[0] = value;
+                checks.push(Object.is(array[0], value));
+              }
+            }
+            const bytes = new Int8Array(1);
+            bytes[0] = -0;
+            [checks.every(Boolean), Object.is(bytes[0], 0)].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("true,true", result)
+    }
+
+    @Test
     fun `Uint8ClampedArray 使用 ToUint8Clamp 的银行家舍入`() = runTest {
         val runtime = TestRuntime()
         val result = runtime.evalString(
@@ -916,6 +972,64 @@ class TypedArrayTest {
             """.trimIndent(),
         )
         assertEquals("3,0,3", result)
+    }
+
+    @Test
+    fun `带偏移的固定视图整体越界时拒绝仍落在缓冲区内的元素读写`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const buffer = new ArrayBuffer(12, { maxByteLength: 16 });
+            const fixed = new Uint32Array(buffer, 4, 2);
+            const tracking = new Uint32Array(buffer, 4);
+            fixed[0] = -1;
+            fixed[0] = {
+              valueOf() {
+                buffer.resize(11);
+                return 1;
+              }
+            };
+            const before = [fixed[0] === undefined, tracking.length, tracking[0]];
+            fixed[0] = 2;
+            tracking[1] = 3;
+            buffer.resize(12);
+            const after = [fixed[0], fixed[1], new Uint32Array(buffer)[0]];
+            fixed[1] = {
+              valueOf() {
+                buffer.transfer();
+                return 4;
+              }
+            };
+            tracking[0] = 5;
+            before.concat(after, fixed[1] === undefined, tracking[0] === undefined).join(",");
+            """.trimIndent(),
+        )
+        assertEquals("true,1,4294967295,4294967295,0,0,true,true", result)
+    }
+
+    @Test
+    fun `数字及非法索引处的 Number 和 BigInt 混写均先抛出类型错误`() = runTest {
+        val result = TestRuntime().evalString(
+            """
+            const words = new Uint32Array(1);
+            const big = new BigUint64Array(1);
+            big[0] = -1n;
+            const errors = [];
+            for (const key of [0, 1, -1, 0.5, NaN, "-0"]) {
+              try {
+                words[key] = 7n;
+              } catch (error) {
+                errors.push(error.name);
+              }
+              try {
+                big[key] = 7;
+              } catch (error) {
+                errors.push(error.name);
+              }
+            }
+            [errors.length, errors.every(name => name === "TypeError"), words[0], big[0]].join(",");
+            """.trimIndent(),
+        )
+        assertEquals("12,true,0,18446744073709551615", result)
     }
 
     @Test
