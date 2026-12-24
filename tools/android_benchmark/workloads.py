@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 SOURCES = {
     "compute": "ComputeBenchmark.kt",
+    "numeric": "ComputeBenchmark.kt",
     "identifiers": "ComputeBenchmark.kt",
     "globals": "ComputeBenchmark.kt",
     "typedarray": "TypedArraySetBenchmark.kt",
@@ -37,11 +38,24 @@ def cases(n):
     # 单轮分配较少的复合赋值再加大批次，仍逐次校验每份脚本的结果。
     global_calls = (40000 + n - 1) // n
     compound_calls = (50000 + n - 1) // n
+    numeric_calls = (20000 + n - 1) // n
+    slot_sum = (n // 256) * sum(range(256)) + sum(range(n % 256))
+
+    def write_checksum(mask):
+        # 256 个槽位最后一次写入对应最后 256 个下标，即使末轮未写满也是如此。
+        return sum(((-1 - i) & mask) * (i % 256 + 1) for i in range(n - 256, n))
+
     return {
         "localArithmeticLoop": Case("compute", "局部算术", 1, n * (n - 1) // 2),
         "bitwiseLoop": Case("compute", "位运算", 1, 120 * n),
         "typedArrayBitwiseLoop": Case("compute", "TypedArray 位运算", 1, 120 * n),
         "functionCallLoop": Case("compute", "函数调用", 1, n),
+        "uint8ReadLoop": Case("numeric", "Uint8Array 读取", numeric_calls, slot_sum),
+        "uint32ReadLoop": Case("numeric", "Uint32Array 读取", numeric_calls, n * 2**31 + slot_sum),
+        "uint8WriteLoop": Case("numeric", "Uint8Array 写入", numeric_calls, write_checksum(0xff)),
+        "uint32WriteLoop": Case("numeric", "Uint32Array 写入", numeric_calls, write_checksum(0xffffffff)),
+        "uint8MixedLoop": Case("numeric", "Uint8Array 先写后读", numeric_calls, 255 * n - slot_sum),
+        "uint32MixedLoop": Case("numeric", "Uint32Array 先写后读", numeric_calls, 0xffffffff * n - n * (n - 1) // 2),
         "localReadLoop": Case("identifiers", "局部变量读取", 1, n * 10),
         "localUpdateLoop": Case("identifiers", "局部变量自增", 1, n),
         "compoundAssignmentLoop": Case("identifiers", "局部变量复合赋值", 1, n * (n - 1) // 2),

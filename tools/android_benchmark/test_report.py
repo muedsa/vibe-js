@@ -91,6 +91,30 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["members"]))
 
+    def test_numeric_loops_check_all_slots_and_keep_compute_and_copy_separate(self):
+        spec = manifest(2)
+        plan = list(schedule(spec, 1, ["compute", "numeric", "typedarray"]))
+        self.assertEqual(plan[2].split()[4], "numeric")
+        del spec["harnesses"]["numeric"]
+        self.assertEqual(list(schedule(spec, 1, ["compute", "typedarray"])), [s for s in plan if " numeric " not in s])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["numeric"]))
+        for n in (10000, 20000, 50000, 100000):
+            for bits, start in ((8, 0), (32, 2**31)):
+                with self.subTest(n=n, bits=bits):
+                    values = [0] * 256
+                    read = mixed = 0
+                    for index in range(n):
+                        slot = index % 256
+                        read += start + slot
+                        values[slot] = (-1 - index) % (2**bits)
+                        mixed += values[slot]
+                    write = sum(i * value for i, value in enumerate(values, 1))
+                    jobs = [case for name, case in cases(n).items()
+                            if case.suite == "numeric" and name.startswith(f"uint{bits}")]
+                    self.assertEqual([case.expected for case in jobs], [read, write, mixed])
+                    self.assertEqual([case.calls for case in jobs], [2 if n == 10000 else 1] * 3)
+
     def test_typedarray_batch_counts_are_independent_of_compute_iterations(self):
         spec = manifest(2)
         spec["iterations"] = 10000

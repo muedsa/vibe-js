@@ -19,7 +19,7 @@ import kotlinx.coroutines.runBlocking
 /** 每个 ART 进程只初始化所选基准。保持 JVM 基准原有的引擎和 AST 复用边界。 */
 internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
-        "compute", "identifiers", "globals" -> ComputeBenchmark().apply { setUp() }
+        "compute", "numeric", "identifiers", "globals" -> ComputeBenchmark().apply { setUp() }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
@@ -71,6 +71,12 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "bitwiseLoop" -> record { bench.bitwiseLoop() }
                 "typedArrayBitwiseLoop" -> record { bench.typedArrayBitwiseLoop() }
                 "functionCallLoop" -> record { bench.functionCallLoop() }
+                "uint8ReadLoop" -> record { bench.uint8ReadLoop() }
+                "uint32ReadLoop" -> record { bench.uint32ReadLoop() }
+                "uint8WriteLoop" -> record { bench.uint8WriteLoop() }
+                "uint32WriteLoop" -> record { bench.uint32WriteLoop() }
+                "uint8MixedLoop" -> record { bench.uint8MixedLoop() }
+                "uint32MixedLoop" -> record { bench.uint32MixedLoop() }
                 "localReadLoop" -> record { bench.localReadLoop() }
                 "localUpdateLoop" -> record { bench.localUpdateLoop() }
                 "compoundAssignmentLoop" -> record { bench.compoundAssignmentLoop() }

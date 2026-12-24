@@ -51,6 +51,12 @@ open class ComputeBenchmark {
     private lateinit var localArithmetic: Program
     private lateinit var bitwise: Program
     private lateinit var typedArrayBitwise: Program
+    private lateinit var byteRead: Program
+    private lateinit var wordRead: Program
+    private lateinit var byteWrite: Program
+    private lateinit var wordWrite: Program
+    private lateinit var byteMixed: Program
+    private lateinit var wordMixed: Program
     private lateinit var localReads: Program
     private lateinit var localUpdate: Program
     private lateinit var globalUpdate: Program
@@ -105,6 +111,12 @@ open class ComputeBenchmark {
                 """
                 var benchBytes = new Uint8Array(256);
                 var benchWords = new Uint32Array(256);
+                var benchReadBytes = new Uint8Array(256);
+                var benchReadWords = new Uint32Array(256);
+                for (var slot = 0; slot < 256; slot++) {
+                  benchReadBytes[slot] = slot;
+                  benchReadWords[slot] = 2147483648 + slot;
+                }
                 function benchAdd(left, right) {
                   return left + right;
                 }
@@ -184,6 +196,13 @@ open class ComputeBenchmark {
             })();
         """.trimIndent()
         typedArrayBitwise = engine.parse(typedArraySource)
+        // 只读输入与可写数组分开，避免前一次调用留下的值影响结果。
+        byteRead = typedRead("benchReadBytes")
+        wordRead = typedRead("benchReadWords")
+        byteWrite = typedWrite("benchBytes")
+        wordWrite = typedWrite("benchWords")
+        byteMixed = typedMixed("benchBytes")
+        wordMixed = typedMixed("benchWords")
         localReads = engine.parse(
             """
             (function () {
@@ -400,6 +419,55 @@ open class ComputeBenchmark {
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
     }
 
+    private fun typedRead(array: String): Program {
+        @Language("JavaScript")
+        val source = """
+            (function (values) {
+              var sum = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                sum = sum + values[index & 255];
+              }
+              return sum;
+            })($array);
+        """.trimIndent()
+        return engine.parse(source)
+    }
+
+    private fun typedWrite(array: String): Program {
+        // 用负数覆盖无符号转换。计时内只在主循环结束后按位置加权校验最后一圈。
+        @Language("JavaScript")
+        val source = """
+            (function (values) {
+              for (var index = 0; index < $ITERATIONS; index++) {
+                values[index & 255] = -1 - index;
+              }
+              var sum = 0;
+              for (var slot = 0; slot < 256; slot++) {
+                sum = sum + values[slot] * (slot + 1);
+              }
+              return sum;
+            })($array);
+        """.trimIndent()
+        return engine.parse(source)
+    }
+
+    private fun typedMixed(array: String): Program {
+        @Language("JavaScript")
+        val source = """
+            (function (values) {
+              var sum = 0;
+              var slot = 0;
+              for (var index = 0; index < $ITERATIONS; index++) {
+                slot = index & 255;
+                values[slot] = -1 - index;
+                sum = sum + values[slot];
+              }
+              return sum;
+            })($array);
+        """.trimIndent()
+        return engine.parse(source)
+    }
+
     @TearDown
     open fun tearDown() = runBlocking {
         engine.close()
@@ -419,6 +487,24 @@ open class ComputeBenchmark {
 
     @Benchmark
     open fun typedArrayBitwiseLoop(): Double = run(typedArrayBitwise)
+
+    @Benchmark
+    open fun uint8ReadLoop(): Double = run(byteRead)
+
+    @Benchmark
+    open fun uint32ReadLoop(): Double = run(wordRead)
+
+    @Benchmark
+    open fun uint8WriteLoop(): Double = run(byteWrite)
+
+    @Benchmark
+    open fun uint32WriteLoop(): Double = run(wordWrite)
+
+    @Benchmark
+    open fun uint8MixedLoop(): Double = run(byteMixed)
+
+    @Benchmark
+    open fun uint32MixedLoop(): Double = run(wordMixed)
 
     @Benchmark
     open fun localReadLoop(): Double = run(localReads)
