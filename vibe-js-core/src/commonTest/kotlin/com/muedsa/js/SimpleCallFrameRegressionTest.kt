@@ -30,6 +30,46 @@ class SimpleCallFrameRegressionTest {
     }
 
     @Test
+    fun `同一表达式创建的函数首次调用顺序不影响各自捕获的形参`() = runTest {
+        val result = script(
+            """
+            function make(label) {
+              return function (value, step, unit) {
+                return () => [label, value += step, unit].join("/");
+              };
+            }
+            const left = make("left");
+            const right = make("right");
+            const first = right(1, 2, "x");
+            const second = left(10, 3);
+            const third = right(100, 4, "y");
+            [first(), second(), third(), first(), second()].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("right/3/x:left/13/:right/104/y:right/5/x:left/16/", text(result))
+    }
+
+    @Test
+    fun `首次调用抛错后仍可递归并在每层保留独立形参`() = runTest {
+        val result = script(
+            """
+            function count(n, value) {
+              if (n < 0) throw value;
+              return n === 0 ? value : count(n - 1, value + 1) + value;
+            }
+            let caught;
+            try {
+              count(-1, 99);
+            } catch (error) {
+              caught = error;
+            }
+            [caught, count(3, 2), count(1, 10)].join(":");
+            """.trimIndent(),
+        )
+        assertEquals("99:14:21", text(result))
+    }
+
+    @Test
     fun `少传实参仍遮蔽外层变量且每次调用独立保留参数和接收者`() = runTest {
         val result = script(
             """
