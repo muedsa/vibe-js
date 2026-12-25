@@ -21,6 +21,21 @@ def manifest(versions=1):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_function_creation_is_independent_of_call_loops(self):
+        spec = manifest(2)
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["functions", "calls"]))
+            self.assertEqual(len(plan), 48)
+            self.assertEqual(plan[0].split()[4:], [
+                "functions", "createUnusedFunctions:1:8192",
+                "createAndCallFew:1:36888", "createAndCallAll:1:33583104",
+            ])
+            self.assertEqual(list(schedule(spec, 1, ["calls"])), [s for s in plan if " calls " in s])
+        del spec["harnesses"]["functions"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["functions"]))
+
     def test_integrated_workloads_same_input_in_all_modes(self):
         # 由 Python 的标准库和独立求和公式核对每次调用的结果，避免复用被测 JS 实现。
         rows = [[str(i), f'item,"{i}"', f'组{i % 8}'] for i in range(64)]
@@ -336,6 +351,16 @@ class ReportTest(unittest.TestCase):
             self.assertIn(info["sha256"], result)
         self.assertIn("d3-dsv · 源码无缓存 | 36 | 3 | 2.0000", result)
         (self.folder / "raw.log").write_text(self.log.replace(",111444,3", ",111443,3", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_function_report_includes_creation_and_rejects_wrong_first_call_sum(self):
+        self.prepare_log(versions=2, suites=["functions"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("耗时包含创建和首次调用", result)
+        self.assertNotIn("循环 20000 次", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",36888,1", ",8192,1", 1), "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 

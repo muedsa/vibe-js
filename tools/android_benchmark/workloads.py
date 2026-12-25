@@ -35,6 +35,7 @@ SOURCES = {
     "objects": "ObjectEnvironmentBenchmark.kt",
     "members": "ObjectEnvironmentBenchmark.kt",
     "closures": "ObjectEnvironmentBenchmark.kt",
+    "functions": "ObjectEnvironmentBenchmark.kt",
     "lifecycle": "EngineLifecycleBenchmark.kt",
     "parsing": "ParsingBenchmark.kt",
     "mixed": "ParsingBenchmark.kt",
@@ -146,6 +147,10 @@ def cases(n):
         "propertySwitch": Case("members", "交替对象读写", 24, 1 + 2 + 998 * 997 // 2 + 998 * 2 + 999 * 3),
         # 对象组的短批次多次遇到 ART 分配计数未递增。单独放大闭包批次，保留原有对象组口径。
         "closureLookupBatch": Case("closures", "闭包变量查找", 32, 10000),
+        # 每次都保留 8192 个三形参函数。被选中的函数各调用一次，校验数组长度与返回值之和。
+        "createUnusedFunctions": Case("functions", "创建 8192 个函数，不调用", 1, 8192),
+        "createAndCallFew": Case("functions", "创建后首次调用其中 8 个", 1, 8192 + 8 * 3 + 1024 * sum(range(8))),
+        "createAndCallAll": Case("functions", "创建后首次调用全部函数", 1, 8192 + 8192 * 3 + sum(range(8192))),
         "engineCreate": Case("lifecycle", "创建引擎", 8, 1),
         "engineCreateClose": Case("lifecycle", "创建并关闭", 8, 1),
         "engineRunAndClose": Case("lifecycle", "创建、执行并关闭", 8, 7),

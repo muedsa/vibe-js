@@ -28,7 +28,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "collections" -> CollectionIterationBenchmark().apply { setUp() }
         "async", "operands" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
-        "objects", "members", "closures" -> ObjectEnvironmentBenchmark().apply { setUp() }
+        "objects", "members", "closures", "functions" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
         "mixed" -> ParsingBenchmark().apply { prepareMixed() }
@@ -166,6 +166,9 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "propertySet", "propertySetBatch" -> record { (bench.propertySet() as JSNumber).value }
                 "propertySwitch" -> record { (bench.propertySwitch() as JSNumber).value }
                 "closureLookup", "closureLookupBatch" -> record { (bench.closureLookup() as JSNumber).value }
+                "createUnusedFunctions" -> record { (bench.createUnusedFunctions() as JSNumber).value }
+                "createAndCallFew" -> record { (bench.createAndCallFew() as JSNumber).value }
+                "createAndCallAll" -> record { (bench.createAndCallAll() as JSNumber).value }
                 else -> error(name)
             }
             is EngineLifecycleBenchmark -> when (name) {

@@ -37,6 +37,9 @@ open class ObjectEnvironmentBenchmark {
     private lateinit var propertySet: Program
     private lateinit var propertySwitch: Program
     private lateinit var closureLookup: Program
+    private lateinit var unusedFunctions: Program
+    private lateinit var fewFunctions: Program
+    private lateinit var allFunctions: Program
 
     @Setup
     open fun setUp() {
@@ -80,6 +83,31 @@ open class ObjectEnvironmentBenchmark {
             })();
         """.trimIndent()
         propertySwitch = engine.parse(switchSource)
+        unusedFunctions = functionBatch(calls = 0)
+        fewFunctions = functionBatch(calls = 8, stride = 1024)
+        allFunctions = functionBatch(calls = 8192)
+    }
+
+    // 每次执行重新创建并持有同一站点的函数。预热只复用程序，不会提前绑定下一批函数的形参。
+    private fun functionBatch(calls: Int, stride: Int = 1): Program {
+        @Language("JavaScript")
+        val source = """
+            (function () {
+              var items = [];
+              for (var i = 0; i < 8192; i++) {
+                items[i] = function (a, b, c) {
+                  return a + b + c;
+                };
+              }
+              var total = items.length;
+              for (var n = 0; n < $calls; n++) {
+                var index = n * $stride;
+                total += items[index](index, 1, 2);
+              }
+              return items[8191].length === 3 ? total : -1;
+            })();
+        """.trimIndent()
+        return engine.parse(source)
     }
 
     @TearDown
@@ -99,4 +127,13 @@ open class ObjectEnvironmentBenchmark {
 
     @Benchmark
     fun closureLookup(): JSValue = runBlocking { engine.run(closureLookup) }
+
+    @Benchmark
+    fun createUnusedFunctions(): JSValue = runBlocking { engine.run(unusedFunctions) }
+
+    @Benchmark
+    fun createAndCallFew(): JSValue = runBlocking { engine.run(fewFunctions) }
+
+    @Benchmark
+    fun createAndCallAll(): JSValue = runBlocking { engine.run(allFunctions) }
 }

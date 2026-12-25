@@ -112,6 +112,9 @@ def summary(folder):
     compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
     if "callforms" in suites:
         compute += f"callforms 组每次调用执行一次 fib(20) 或循环 {iterations} 次。"
+    if "functions" in suites:
+        compute += ("functions 组每次执行都创建 8,192 个三形参函数，分别调用其中 0 个、8 个或全部。"
+                    "每个选中的函数只调用一次，耗时包含创建和首次调用。")
     if set(suites) & {"mixed", *LIBRARIES}:
         compute += ("综合负载各组按复用 AST、源码无缓存、源码缓存命中的顺序执行。"
                     "最后一项在预热时填充缓存。组内后续场景沿用进程状态，按同一场景跨版本比较。")
