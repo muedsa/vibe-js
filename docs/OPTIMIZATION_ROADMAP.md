@@ -1,10 +1,10 @@
 # 后续路线与性能优化计划
 
-**2026-12-24 · 下一项为 P4.0 综合负载验证。** [P3.9 表达式求值](performance/2026-12-24-expression-evaluation.md)已完成真机对照。接下来用相同的混合脚本和真实 JS 库核对累计收益，跟踪预热期间的耗时峰值与异步 P95。
+**2026-12-25 · 下一项为 P4.1 简单函数形参名称表。** [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)已完成。混合脚本三条路径各有 12/12 组更快。大量创建但很少调用的简单函数仍有额外常驻开销。
 
 | 顺序 | 优先级 | 目标 | 现有证据与下一步 |
 |---|---|---|---|
-| [P4.0 综合负载验证](#34-p40-综合负载验证) | 高 | 核对多项改动叠加后的实际效果 | 用同一版基准对照起点与最终保留的引擎提交 |
+| [P4.1 简单函数形参名称表](#35-p41-简单函数形参名称表) | 高 | 降低少调用函数的常驻开销 | 尝试首次使用时再创建，对照零调用、首次调用、重复调用与混合负载 |
 
 各项独立验证，按[真机验收与取舍](#53-s52-真机验收与取舍)决定是否保留。阶段号表示实验顺序，不对应发布版本。[性能基线与历史记录](PERFORMANCE.md)和[一致性基线](CONFORMANCE.md)分别维护实测结果。
 
@@ -60,7 +60,7 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **运行时优化** | P4.0 | 对照混合脚本和真实 JS 库，验证累计收益 |
+| **运行时优化** | P4.1 | 验证形参名称表按需创建的内存收益及调用成本 |
 | **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
@@ -94,17 +94,17 @@
 
 #### P3.5.4 全局标识符缓存
 
-**已完成。** `84e16ce` 将全局属性描述符缓存移至全局对象，AST 只保留数字提示。[真机与 JVM 存活检查](performance/2026-12-23-global-identifier-cache.md#对象存活检查)确认，即使程序仍被保留，已删除的缓冲区和旧全局对象也可回收。全局写入和自增在两轮真机对照中均提速。P4.0 需留意全局读取与局部自增的 P95。
+**已完成。** `84e16ce` 将全局属性描述符缓存移至全局对象，AST 只保留数字提示。[真机与 JVM 存活检查](performance/2026-12-23-global-identifier-cache.md#对象存活检查)确认，即使程序仍被保留，已删除的缓冲区和旧全局对象也可回收。全局写入和自增在两轮真机对照中均提速。[综合负载复核](performance/2026-12-25-integrated-workloads.md#预热与尾延迟)中，全局读取两轮 P95 下降，局部自增首轮的峰值在复测中未重现。
 
 #### P3.6 Map 与 Set 存储压缩
 
 **已完成。** `35d733b` 用插入序号恢复游标，迭代中断后仍能回收空槽。[集合存储测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/CollectionStorageTest.kt)覆盖暂停续读、清空、删除重加、嵌套遍历和预算中断。[两轮真机对照](performance/2026-12-23-collection-storage.md)确认固定有效条目数时槽位增长受控，丢弃迭代器或提前退出后反复增删的集合再次遍历更快。
 
-P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密集遍历的 P95，以及完整遍历后反复增删再遍历的耗时。
+[综合负载复核](performance/2026-12-25-integrated-workloads.md#预热与尾延迟)中，普通增删少分配 2.48%，完整遍历后增删的耗时变化均在当轮波动内。密集遍历后两轮 P95 偏高，后续仍需与中断路径分开观察。
 
 ### 3.3 解释器执行速度
 
-[最新计算组对照](performance/2026-12-24-expression-evaluation.md#复测绝对值)中，局部算术与两种位运算各有 24/24 组更快。下一步将 [ComputeBenchmark](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) 的混合脚本接入[Android 场景清单](../tools/android_benchmark/workloads.py)，与单项结果交叉核对。
+[最新计算组对照](performance/2026-12-24-expression-evaluation.md#复测绝对值)中，局部算术与两种位运算各有 24/24 组更快。[综合基准](../vibe-js-core/src/jvmBenchmark/kotlin/ParsingBenchmark.kt)已基于 `mixedLoop` 增加集合操作，按[场景清单](../tools/android_benchmark/workloads.py)区分三条执行路径。
 
 #### P3.7 TypedArray 数值运算
 
@@ -116,19 +116,23 @@ P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密
 
 **已完成。** `2e4d3b6` 精简用户函数分派、空实参和单条返回语句的续体。`c7ad22a` 共享简单函数的少量形参名，各次调用保留独立绑定。[三版真机对照](performance/2026-12-24-function-calls.md)中，0 至 3 个实参的直接调用、方法调用、闭包和递归各有 12/12 组更快。原有 `functionCallLoop` 三轮共 24/24 组更快。展开调用的首轮耗时降幅在同轮 A/A 波动内。
 
-后续以 `calls` 区分局部循环、实参求值和形参绑定，以 `callforms` 复核方法、展开、闭包和递归，以 `compute` 观察全局双参加法及局部算术 P95。P4.0 需检查大量函数只创建少调用时的名称表常驻成本。[回归测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/SimpleCallFrameRegressionTest.kt)覆盖闭包隔离、参数求值、尾调用与计步。
+后续以 `calls` 区分局部循环、实参求值和形参绑定，以 `callforms` 复核方法、展开、闭包和递归，以 `compute` 观察全局双参加法及局部算术 P95。[少调用函数检查](performance/2026-12-25-integrated-workloads.md#少调用函数的常驻成本)确认了名称表的常驻开销，见 P4.1。[回归测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/SimpleCallFrameRegressionTest.kt)覆盖闭包隔离、参数求值、尾调用与计步。
 
 #### P3.9 表达式求值
 
 **已完成。** `3e0cdab` 直接求值两侧可同步读取的简单数值二元表达式，省去通用续体和字面量的临时包装。[真机对照](performance/2026-12-24-expression-evaluation.md)中，局部算术四轮配对耗时下降 10.90% 至 16.32%，三种加法与短路负载各有 18/18 组更快。成员读写、异步和挂起操作数均减少分配，耗时变化在同轮 A/A 波动内。
 
-用 `expressions` 区分小整数缓存、中间结果与字面量装箱，用 `operands` 复核左右操作数挂起。P4.0 保留预热记录，检查[局部算术第 33 批的峰值](performance/2026-12-24-expression-evaluation.md#预热与尾延迟)是否在混合负载中重现，并跟踪 `async/await` 的批均值 P95。
+用 `expressions` 区分小整数缓存、中间结果与字面量装箱，用 `operands` 复核左右操作数挂起。[P4.0](performance/2026-12-25-integrated-workloads.md#预热与尾延迟)的混合脚本未重现局部算术第 33 批的明显峰值，`async/await` 两轮批均值 P95 略降。
 
 ### 3.4 P4.0 综合负载验证
 
-以 `2badd94` 为本轮起点，与 P3.9 保留的引擎提交 `3e0cdab` 同轮对照。两版共用同一套基准与输入。先在 `mixedLoop` 的计算、对象访问和函数调用基础上补充集合操作，再选取真实 JS 库负载，固定版本、来源 URL 和预期输出。分别测量复用 AST 和从源码执行的路径，注明解析缓存是否命中。
+**已完成。** [两版真机对照](performance/2026-12-25-integrated-workloads.md)使用 `061b654` 的同一套基准和输入，比较 `2badd94` 与 `3e0cdab`。混合脚本的累计分配下降约 10%，base64-js 少分配 10.90% 至 12.86%，d3-dsv 的耗时变化均在同轮 A/A 波动内。另以独立进程核对全局对象存活、集合槽位与大量函数少调用时的堆差。
 
-逐场景列出配对耗时、P95、累计分配、GC 及异常。对重复执行的长寿命引擎另查对象存活和集合槽位。若综合结果与单项结论相反，用中间提交定位回退。各轮微基准的百分比不能相加。
+### 3.5 P4.1 简单函数形参名称表
+
+[相邻提交对照](performance/2026-12-25-integrated-workloads.md#少调用函数的常驻成本)中，`c7ad22a` 为每个符合条件的简单函数预建一份形参名称表。仅创建后持有时，1、2、3 个形参的额外堆差约为每个函数 56、64、64 字节。
+
+尝试首次绑定形参时再创建并复用名称表。保持每次调用的绑定、闭包、递归、尾调用和预算语义。比较大量函数零调用、少量调用和全部首次调用时的存活、分配与耗时，用 0 和 4 个形参作对照。以 `calls` 和 `mixed` 复核高频调用与混合脚本，按[真机验收与取舍](#53-s52-真机验收与取舍)决定是否保留。
 
 ## 4. 里程碑
 
@@ -152,8 +156,8 @@ P4.0 需区分完整遍历与中断遍历，复核普通增删的分配量、密
 
 ### M3 运行时性能验证（持续推进）
 
-- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P3.9 表达式求值](performance/2026-12-24-expression-evaluation.md)。
-- 接下来在 P4.0 汇总保留项的实测效果和回退风险。
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)。
+- 接下来在 P4.1 验证简单函数形参名称表的常驻成本与调用性能。
 
 ## 5. 维护与验证方法
 
@@ -596,7 +600,7 @@ python tools/android_benchmark/run.py --help
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P4.0 综合负载验证与 S5.2 复测 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P4.1 简单函数形参名称表与 S5.2 复测 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
 | 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
@@ -606,6 +610,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-25 | [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)完成混合脚本、固定版本真实库和长寿命引擎的对照。下一项为 P4.1 简单函数形参名称表。 |
 | 2026-12-24 | [P3.9 表达式求值](performance/2026-12-24-expression-evaluation.md)完成计算、表达式、成员及异步对照，记录预热峰值。下一项为 P4.0 综合负载验证。 |
 | 2026-12-24 | [P3.8 普通函数调用](performance/2026-12-24-function-calls.md)完成局部调用、方法、展开、闭包、递归与原计算组的三版对照。下一项为 P3.9 表达式求值。 |
 | 2026-12-24 | [P3.7 TypedArray 数值运算](performance/2026-12-24-typedarray-numeric.md)完成逐元素读写、计算与整块复制的三版对照。下一项为 P3.8 普通函数调用。 |
