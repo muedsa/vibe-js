@@ -12,6 +12,9 @@ import org.intellij.lang.annotations.Language
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class SimpleCallFrameRegressionTest {
 
@@ -27,6 +30,75 @@ class SimpleCallFrameRegressionTest {
     private fun text(value: JSValue): String = when (value) {
         is JSString -> value.value
         else -> value.toPrimitiveString()
+    }
+
+    @Test
+    fun `简单形参名称表在首次绑定时创建且仅在同一函数内复用`() = runTest {
+        val engine = Engine()
+        try {
+            engine.run(
+                """
+                function make() {
+                  return function (a, b, c) {
+                    return b;
+                  };
+                }
+                const first = make();
+                const second = make();
+                """.trimIndent(),
+            )
+            val first = engine.run("first") as JSFunction
+            val second = engine.run("second") as JSFunction
+            assertNull(first.simpleParameterSlots)
+            assertNull(second.simpleParameterSlots)
+            engine.run(
+                """
+                try {
+                  first(0, missingArgument);
+                } catch (error) {
+                  if (!(error instanceof ReferenceError)) throw error;
+                }
+                """.trimIndent(),
+            )
+            assertNull(first.simpleParameterSlots)
+            assertEquals("undefined", text(engine.run("typeof first()")))
+            val slots = assertNotNull(first.simpleParameterSlots)
+            assertEquals(2.0, (engine.run("first(1, 2, 3)") as JSNumber).value)
+            assertSame(slots, first.simpleParameterSlots)
+            assertNull(second.simpleParameterSlots)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `无形参和四个形参及完整绑定路径均不创建简单形参名称表`() = runTest {
+        val engine = Engine()
+        try {
+            val result = engine.run(
+                """
+                function zero() {
+                  return 0;
+                }
+                function four(a, b, c, d) {
+                  return d;
+                }
+                function duplicate(a, a) {
+                  return a;
+                }
+                function full(a) {
+                  return arguments[0];
+                }
+                [zero(), four(1, 2, 3, 4), duplicate(1, 2), full(1)].join("/");
+                """.trimIndent(),
+            )
+            assertEquals("0/4/2/1", text(result))
+            for (name in listOf("zero", "four", "duplicate", "full")) {
+                assertNull((engine.run(name) as JSFunction).simpleParameterSlots, name)
+            }
+        } finally {
+            engine.close()
+        }
     }
 
     @Test

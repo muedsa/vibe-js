@@ -153,10 +153,14 @@ class JSFunction(
         else -> params.mapNotNull { it.name }.distinct().size == params.size
     }
 
-    internal val simpleParameterSlots = if (canUseSimpleCall && params.size in 1..3) {
-        DeclarativeEnvironment.SimpleParameterSlots(params)
-    } else {
-        null
+    internal var simpleParameterSlots: DeclarativeEnvironment.SimpleParameterSlots? = null
+        private set
+
+    // 仅在首次绑定时保存名称表，避免未调用的函数持有列表。每次调用的绑定仍由 bind 独立创建。
+    internal fun getOrCreateSimpleParameterSlots(): DeclarativeEnvironment.SimpleParameterSlots? {
+        simpleParameterSlots?.let { return it }
+        if (!canUseSimpleCall || params.size !in 1..3) return null
+        return DeclarativeEnvironment.SimpleParameterSlots(params).also { simpleParameterSlots = it }
     }
 
     /** 动态构造（Function/AsyncFunction）保留的源码文本，供 Function.prototype.toString 使用。 */

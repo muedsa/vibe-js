@@ -2462,7 +2462,7 @@ class Interpreter(
         frame = functionFrame
         try {
             if (environment != null) {
-                val slots = function.simpleParameterSlots
+                val slots = function.getOrCreateSimpleParameterSlots()
                 if (slots != null) {
                     slots.bind(environment, args)
                 } else {
