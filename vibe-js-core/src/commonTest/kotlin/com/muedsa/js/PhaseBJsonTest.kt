@@ -66,6 +66,79 @@ class PhaseBJsonTest {
     }
 
     @Test
+    fun `JSON parse 可调用代理收到去掉外围空白的根值原文`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                const read = new Proxy(function (key, value, context) {
+                  return [key, value, context.source].join("|");
+                }, {});
+                const number = JSON.parse('  1.20e+2  ', read);
+                const text = JSON.parse('  "\\u0041"  ', read);
+                [number, text].join("/");
+                """.trimIndent(),
+            )
+            assertEquals("|120|1.20e+2/|A|\"\\u0041\"", result)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON parse 按遍历顺序提供最后一次键值的原文且不暴露已改写属性的原文`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                const seen = [];
+                JSON.parse('{"n":0,"items":[true,"ok"],"n":2.00,"later":3}', function (key, value, context) {
+                  if (key === "n") {
+                    this.later = 4;
+                  }
+                  seen.push(key + "=" + (Object.hasOwn(context, "source") ? context.source : "-"));
+                  return value;
+                });
+                seen.join("|");
+                """.trimIndent(),
+            )
+            assertEquals("n=2.00|0=true|1=\"ok\"|items=-|later=-|=-", result)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON parse 忽略不可调用的代理且无效输入不会执行回调`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                const ignored = new Proxy({}, {
+                  get() {
+                    throw new Error("unexpected access");
+                  }
+                });
+                const plain = JSON.parse('{"n":[1,true,null]}', ignored);
+                let calls = 0;
+                let errorName;
+                try {
+                  JSON.parse('[1,2,]', function () {
+                    calls++;
+                  });
+                } catch (error) {
+                  errorName = error.name;
+                }
+                [JSON.stringify(plain), calls, errorName].join("|");
+                """.trimIndent(),
+            )
+            assertEquals("""{"n":[1,true,null]}|0|SyntaxError""", result)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
     fun `Array fill 与 copyWithin`() = runTest {
         val runtime = TestRuntime()
         assertEquals("0,0,0", runtime.evalString("[1, 2, 3].fill(0).join(',')"))
