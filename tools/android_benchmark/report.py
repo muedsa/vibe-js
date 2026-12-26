@@ -112,6 +112,10 @@ def summary(folder):
     compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
     if "callforms" in suites:
         compute += f"callforms 组每次调用执行一次 fib(20) 或循环 {iterations} 次。"
+    if "json" in suites:
+        compute += ("json 组复用预解析脚本，输入在计时前准备。小对象每次调用解析 100 次，"
+                    "带 reviver 时另校验 context.source 总长度。两种大数组每次调用解析一次，"
+                    "分别含 10,000 个数字和 2,000 个五字段对象，抽查首、中、尾元素。")
     if "functions" in suites:
         compute += ("functions 组每次执行都创建 8,192 个三形参函数，分别调用其中 0 个、8 个或全部。"
                     "每个选中的函数只调用一次，耗时包含创建和首次调用。")

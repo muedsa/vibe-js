@@ -8,6 +8,7 @@ import benchmark.ObjectEnvironmentBenchmark
 import benchmark.ParsingBenchmark
 import benchmark.PromiseResolveBenchmark
 import benchmark.SparseArrayBenchmark
+import benchmark.StandardLibraryBenchmark
 import benchmark.TaggedTemplateBenchmark
 import benchmark.TypedArraySetBenchmark
 import com.muedsa.js.runtime.Engine
@@ -28,6 +29,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "collections" -> CollectionIterationBenchmark().apply { setUp() }
         "async", "operands" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
+        "json" -> StandardLibraryBenchmark().apply { setUp() }
         "objects", "members", "closures", "functions" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
@@ -54,6 +56,7 @@ internal class ArtSuite(suite: String) : AutoCloseable {
             is CollectionIterationBenchmark -> bench.tearDown()
             is AsyncBenchmark -> bench.tearDown()
             is PromiseResolveBenchmark -> bench.tearDown()
+            is StandardLibraryBenchmark -> bench.tearDown()
             is ObjectEnvironmentBenchmark -> bench.tearDown()
             is ParsingBenchmark -> bench.tearDown()
             is TaggedTemplateBenchmark -> bench.tearDown()
@@ -158,6 +161,13 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "resolvePrimitive" -> record { bench.resolvePrimitive().fulfilledNumber() }
                 "resolveExisting" -> record { bench.resolveExisting().fulfilledNumber() }
                 "awaitPrimitive" -> record { bench.awaitPrimitive().fulfilledNumber() }
+                else -> error(name)
+            }
+            is StandardLibraryBenchmark -> when (name) {
+                "jsonParse" -> record { (bench.jsonParse() as JSNumber).value }
+                "jsonParseNumbers" -> record { (bench.jsonParseNumbers() as JSNumber).value }
+                "jsonParseRecords" -> record { (bench.jsonParseRecords() as JSNumber).value }
+                "jsonParseReviver" -> record { (bench.jsonParseReviver() as JSNumber).value }
                 else -> error(name)
             }
             is ObjectEnvironmentBenchmark -> when (name) {

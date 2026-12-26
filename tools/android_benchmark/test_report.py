@@ -21,6 +21,20 @@ def manifest(versions=1):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_json_inputs_and_reviver_checksum_do_not_depend_on_loop_scale(self):
+        spec = manifest(2)
+        for n in (10000, 20000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["json"]))
+            self.assertEqual(len(plan), 24)
+            self.assertEqual(plan[0].split()[4:], [
+                "json", "jsonParse:12:500", "jsonParseNumbers:2:24998",
+                "jsonParseRecords:1:5004", "jsonParseReviver:1:2900",
+            ])
+        del spec["harnesses"]["json"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["json"]))
+
     def test_function_creation_is_independent_of_call_loops(self):
         spec = manifest(2)
         for n in (10000, 20000, 50000, 100000):
@@ -351,6 +365,17 @@ class ReportTest(unittest.TestCase):
             self.assertIn(info["sha256"], result)
         self.assertIn("d3-dsv · 源码无缓存 | 36 | 3 | 2.0000", result)
         (self.folder / "raw.log").write_text(self.log.replace(",111444,3", ",111443,3", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_json_report_rejects_reviver_with_missing_source(self):
+        self.prepare_log(versions=2, suites=["json"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("context.source", result)
+        self.assertNotIn("循环 20000 次", result)
+        self.assertIn("小对象解析 100 次 | 36 | 12 | 2.0000", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",2900,1", ",500,1", 1), "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 
