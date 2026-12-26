@@ -35,6 +35,7 @@ internal class JsonDepthLimitException(
  * - JSON 只接受 4 种空白字符，不接受单引号、注释、尾随逗号、+号或十六进制数字。
  *
  * @param maxDepth 容器（对象/数组）最大嵌套层数；null 表示不限制。
+ * @param captureSource 仅在 JSON.parse 需要为 reviver 提供 context.source 时开启。
  */
 internal class JsonParser(
     private val text: String,
@@ -43,6 +44,7 @@ internal class JsonParser(
     private val maxDepth: Int? = null,
     /** 执行解析的解释器；用于消费 maxSteps 与协作式取消检查点。 */
     private val interpreter: Interpreter? = null,
+    captureSource: Boolean = false,
 ) {
 
     private var index = 0
@@ -53,15 +55,15 @@ internal class JsonParser(
     /** 原始字面量：源码文本与解析得到的原始值。 */
     data class LiteralSource(val text: String, val value: JSValue)
 
-    /** 原始字面量源码：按父对象记录可直接取源的原始 JSON 文本。 */
-    private val sources = HashMap<JSObject, MutableMap<String, LiteralSource>>()
+    /** 普通解析、rawJSON 和模块验证无需保留原文，也省去数组索引转字符串的开销。 */
+    private val sources = if (captureSource) HashMap<JSObject, MutableMap<String, LiteralSource>>() else null
 
     /** 根值为原始字面量时的源码与值。 */
     var rootLiteral: LiteralSource? = null
         private set
 
     /** 查询父对象某个属性的原始字面量信息。 */
-    fun sourceOf(parent: JSObject, key: String): LiteralSource? = sources[parent]?.get(key)
+    fun sourceOf(parent: JSObject, key: String): LiteralSource? = sources?.get(parent)?.get(key)
 
     suspend fun parse(): JSValue {
         skipWhitespace()
@@ -72,7 +74,7 @@ internal class JsonParser(
         if (index != text.length) {
             fail("Unexpected token")
         }
-        if (value !is JSObject) {
+        if (sources != null && value !is JSObject) {
             rootLiteral = LiteralSource(text.substring(start, end), value)
         }
         return value
@@ -137,7 +139,7 @@ internal class JsonParser(
             val valueStart = index
             val value = parseValue()
             val valueEnd = index
-            if (value !is JSObject) {
+            if (sources != null && value !is JSObject) {
                 sources.getOrPut(result) { LinkedHashMap() }[key] =
                     LiteralSource(text.substring(valueStart, valueEnd), value)
             }
@@ -166,7 +168,7 @@ internal class JsonParser(
     private suspend fun parseArray(): JSArray {
         index++ // '['
         val elements = mutableListOf<JSValue?>()
-        val elementSources = LinkedHashMap<String, LiteralSource>()
+        var elementSources: MutableMap<String, LiteralSource>? = null
         skipWhitespace()
         if (peek() == ']') {
             index++
@@ -177,7 +179,8 @@ internal class JsonParser(
             val valueStart = index
             val value = parseValue()
             val valueEnd = index
-            if (value !is JSObject) {
+            if (sources != null && value !is JSObject) {
+                if (elementSources == null) elementSources = LinkedHashMap()
                 elementSources[elements.size.toString()] =
                     LiteralSource(text.substring(valueStart, valueEnd), value)
             }
@@ -190,7 +193,7 @@ internal class JsonParser(
                 ']' -> {
                     index++
                     val result = JSArray(elements, prototype = arrayPrototype)
-                    if (elementSources.isNotEmpty()) sources[result] = elementSources
+                    if (elementSources != null) sources?.put(result, elementSources)
                     return result
                 }
                 else -> fail("Expected ',' or ']'")

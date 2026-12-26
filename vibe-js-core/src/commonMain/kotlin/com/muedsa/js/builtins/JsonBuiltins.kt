@@ -46,12 +46,14 @@ object JsonBuiltins {
             key = PropertyKey.Str("parse"),
             value = BuiltinHelpers.method(intrinsics, "parse", 2) { interpreter, _, args ->
                 val text = interpreter.toStringValue(args.getOrElse(0) { JSUndefined })
+                val reviver = args.getOrNull(1)?.takeIf { interpreter.isCallable(it) }
                 val parser = JsonParser(
                     text,
                     intrinsics.objectPrototype,
                     intrinsics.arrayPrototype,
                     maxDepth = interpreter.context.limits.maxJsonDepth,
                     interpreter = interpreter,
+                    captureSource = reviver != null,
                 )
                 val value = try {
                     // 使用严格 JSON 语法，而不是宽松的 JS 表达式解析器
@@ -63,8 +65,7 @@ object JsonBuiltins {
                     interpreter.syntaxError(error.message ?: "Invalid JSON")
                 }
 
-                val reviver = args.getOrNull(1)
-                if (reviver != null && interpreter.isCallable(reviver)) {
+                if (reviver != null) {
                     val holder = JSObject(prototype = intrinsics.objectPrototype)
                     holder.defineDataProperty(
                         PropertyKey.Str(""),

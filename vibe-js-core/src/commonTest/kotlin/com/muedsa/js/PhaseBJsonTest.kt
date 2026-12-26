@@ -1,8 +1,11 @@
 package com.muedsa.js
 
+import com.muedsa.js.builtins.JsonParser
+import com.muedsa.js.runtime.value.JSObject
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * JSON 选项、Array 新增方法与 Symbol.toPrimitive 回归。
@@ -136,6 +139,18 @@ class PhaseBJsonTest {
         } finally {
             runtime.engine.close()
         }
+    }
+
+    @Test
+    fun `JSON 解析器默认不为根值和容器元素保存原文`() = runTest {
+        val number = JsonParser("1.00", null, null)
+        number.parse()
+        assertNull(number.rootLiteral)
+
+        val array = JsonParser("[true]", null, null)
+        assertNull(array.sourceOf(array.parse() as JSObject, "0"))
+        val obj = JsonParser("{\"n\":1.0}", null, null)
+        assertNull(obj.sourceOf(obj.parse() as JSObject, "n"))
     }
 
     @Test
