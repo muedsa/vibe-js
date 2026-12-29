@@ -6,6 +6,21 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ## 当前基线
 
+### JSON 解析
+
+**2026-12-26 · `83c6d9f` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[原始字面量按需记录对照](performance/2026-12-26-json-parse.md#复测绝对值)使用 `json` 组。下表取保留版的 6 个版本对照进程，每项各预热 50 批、采样 20 批。先将批次数据折算到一次基准调用，再取耗时和累计分配的中位数、GC 的均值。小对象的每次基准调用包含 **100 次解析**，P95 描述批均值。
+
+| 场景 | 调用/批 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 小对象解析 100 次 | 12 | 1.7406 | 3.2922 | 0.59635 | 0.02014 | 0.3160 |
+| 解析 10000 个数字 | 2 | 6.0677 | 12.1560 | 2.15620 | 0.07083 | 1.7125 |
+| 解析 2000 个五字段对象 | 1 | 12.1712 | 32.0910 | 4.43750 | 0.12500 | 6.3083 |
+| 小对象带 reviver 解析 100 次 | 1 | 14.4514 | 24.9391 | 4.23438 | 0.13333 | 1.7500 |
+
+相对 `161ac7b`，[三轮共 18 组配对](performance/2026-12-26-json-parse.md#配对结果)中，前三项耗时降幅中位数分别为 16.32%、49.33%、25.79%，累计分配降幅分别为 19.14%、35.59%、18.95%。带 `reviver` 的耗时变化均在同轮 A/A 波动内。两种大数组的 GC 次数在第二轮增加。[独立堆检查](performance/2026-12-26-json-parse.md#原文记录与堆占用)中，释放解析器、仅保留解析结果后，两版堆增量中位数相同。
+
 ### 批量创建函数与首次调用
 
 **2026-12-26 · `e6cd565` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -330,6 +345,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`functions`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 创建后不调用、每隔 1,024 项调用一个、全部调用一次 | 各 1 | 复用 AST，每批重新创建并持有 8,192 个三形参函数。创建和首次调用一起计时 |
+| [`json`](../vibe-js-core/src/jvmBenchmark/kotlin/StandardLibraryBenchmark.kt) | 小对象、10,000 个数字的数组、2,000 个五字段对象的数组、小对象带 `reviver` | 12、2、1、1 | 复用脚本 AST。每次基准调用解析小对象 100 次或大数组 1 次。大文本在计时外生成，回调累计 `context.source` 长度 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
 | [`collections`](../vibe-js-core/src/jvmBenchmark/kotlin/CollectionIterationBenchmark.kt) | Map 与 Set 查找、增删、密集遍历，完整遍历、丢弃迭代器（两种轮数）或提前退出后增删再遍历 | 2、2、4、8、8、8、8 | 前三项分别测 4,096 轮查找、2,048 轮增删和各 64 项遍历 16 次。后四项在计时外准备增删历史，计时内各遍历 256 次 |
 | [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
@@ -399,6 +415,15 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测 [JSON 解析](performance/2026-12-26-json-parse.md#复现与核对)时使用 `436c901` 的工具和基准。以下命令复现预热 50 批的基线。组内四项的输入与解析次数固定，`--iterations` 不改变 JSON 负载。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 161ac7b 83c6d9f --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites json --warmup 50 --samples 20 --cycles 1
+```
 
 复测[形参名称表按需创建](performance/2026-12-26-lazy-parameter-slots.md#复现与核对)时使用 `bb5e15b` 的工具和基准。以下三份计划分别复现函数创建、高频调用和混合脚本的当前基线。各轮预热参数和独立堆检查见记录。
 
@@ -587,6 +612,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-26](performance/2026-12-26-json-parse.md) | 小米 9 SE，ARM64 ART | `JSON.parse` 按需记录字面量原文，对照普通解析与回调路径，核对累计分配、GC 和释放解析器前后的堆差 |
 | [2026-12-26](performance/2026-12-26-lazy-parameter-slots.md) | 小米 9 SE，ARM64 ART | 简单函数首次绑定时创建形参名称表，核对持有堆差、首次调用 P95、高频调用、混合脚本与 GC |
 | [2026-12-25](performance/2026-12-25-integrated-workloads.md) | 小米 9 SE，ARM64 ART | 综合脚本、d3-dsv 与 base64-js 的三条执行路径，复核变量、集合、异步和少调用函数的常驻成本 |
 | [2026-12-24](performance/2026-12-24-expression-evaluation.md) | 小米 9 SE，ARM64 ART | 简单数值二元运算、短路与挂起操作数，复核局部算术第 33 批的峰值及异步 P95 |

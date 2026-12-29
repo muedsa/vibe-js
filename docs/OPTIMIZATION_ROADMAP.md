@@ -1,10 +1,9 @@
 # 后续路线与性能优化计划
 
-**2026-12-26 · 下一项为 [P4.2 JSON 解析](#36-p42-json-解析)。** [P4.1](#35-p41-简单函数形参名称表)已按内存收益保留。接下来先验证标准库和数据处理路径，最后用同一套负载复核整个阶段的收益。
+**2026-12-29 · 下一项为 [P4.3 JSON 序列化](#37-p43-json-序列化)。** [P4.2 JSON 解析](#36-p42-json-解析)已完成三轮真机对照。接下来继续验证标准库和数据处理路径，最后用同一套负载复核整个阶段的收益。
 
 | 顺序 | 优先级 | 首先验证的问题 | 主要指标 |
 |---|---|---|---|
-| [P4.2 JSON 解析](#36-p42-json-解析) | 最高 | 没有可调用的 reviver 时，能否省去原始字面量记录 | 耗时、分配、记录数 |
 | [P4.3 JSON 序列化](#37-p43-json-序列化) | 高 | 能否减少按层拼接时的中间字符串 | 耗时、分配、峰值堆 |
 | [P4.4 展开与迭代器](#38-p44-展开与迭代器) | 高 | 能否消除展开参数和数组元素时的临时列表 | 耗时、分配、GC |
 | [P4.5 普通对象属性存储](#39-p45-普通对象属性存储) | 高 | 空对象及少属性对象持有的属性表占多少空间 | 持有堆差、创建和读写耗时 |
@@ -67,7 +66,7 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **运行时优化** | P4.2 至 P4.9 | 先定位标准库、数据处理和引擎生命周期中的开销，再复核累计收益 |
+| **运行时优化** | P4.3 至 P4.9 | 先定位标准库、数据处理和引擎生命周期中的开销，再复核累计收益 |
 | **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
@@ -145,11 +144,9 @@
 
 ### 3.6 P4.2 JSON 解析
 
-**优先验证。** [JsonParser](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonParser.kt) 在解析原始值时保存源码片段、值及其在父容器中的键。[JSON.parse](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonBuiltins.kt) 仅在调用 reviver 时通过 `context.source` 暴露这些信息。以 `876717e` 的引擎在桌面 JVM 检查，解析 10,000 个数字的数组会产生 10,000 条字面量记录。该计数只用于定位开销。
+**已完成。** `83c6d9f` 让 [JSON.parse](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonBuiltins.kt) 仅在 `reviver` 可调用时启用 [JsonParser](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonParser.kt) 的原文记录。[回归测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/PhaseBJsonTest.kt)覆盖代理可调用性、根值原文、转义、重复键、回调顺序和遍历期间的属性改写。
 
-1. 先补语义回归。在有可调用 reviver 时核对根值、数字写法、转义字符串、重复键、遍历期间改写属性与回调顺序。保留语法错误、深度上限、计步与取消行为。
-2. 基于[标准库基准](../vibe-js-core/src/jvmBenchmark/kotlin/StandardLibraryBenchmark.kt)建立真机对照，固定小对象、大数字数组和多字段对象数组的输入与校验值。单列带 reviver 的对照，避免回调开销掩盖普通解析的变化。
-3. 尝试只在 reviver 可调用时记录原文。复核 `JSON.rawJSON` 和 [JSON 模块](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/module/internal/ModuleGraphResolver.kt)验证路径。独立检查原文记录数，分别报告普通解析与回调路径的耗时和分配。
+[三轮真机对照](performance/2026-12-26-json-parse.md#配对结果)中，普通解析小对象、数字数组、对象数组的配对耗时降幅中位数为 16.32%、49.33%、25.79%，每项都有 18/18 组少分配。两种大数组各省去 10,000 条原文记录，释放解析器后结果对象的堆占用无差异。带 `reviver` 的耗时变化在同轮 A/A 波动内。后续用 [`json` 组](PERFORMANCE.md#json-解析)复核这四条路径。
 
 ### 3.7 P4.3 JSON 序列化
 
@@ -209,8 +206,8 @@
 
 ### M3 运行时性能验证（持续推进）
 
-- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P4.1 简单函数形参名称表](performance/2026-12-26-lazy-parameter-slots.md)。
-- P4.2 至 P4.8 按独立实验推进，每项先验证语义与测量方法。P4.9 用同一套输入复核已保留的改动。
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P4.2 JSON 解析](performance/2026-12-26-json-parse.md)。
+- P4.3 至 P4.8 按独立实验推进，每项先验证语义与测量方法。P4.9 用同一套输入复核已保留的改动。
 - [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)保留路线起点与 P3.9 的对照。当前可比场景以[各项真机基线](PERFORMANCE.md#当前基线)标注的提交和参数为准。
 
 ## 5. 维护与验证方法
@@ -664,6 +661,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-29 | 归档 [P4.2 JSON 解析](performance/2026-12-26-json-parse.md)的三轮真机对照。新增 `json` 基准并复核回调语义、解析耗时、分配和持有解析器时的堆差。 |
 | 2026-12-26 | 整理 P4.2 至 P4.9 的验证顺序、语义边界与对照负载。先验证普通 JSON 解析中的原文记录开销。 |
 | 2026-12-26 | [P4.1 简单函数形参名称表](performance/2026-12-26-lazy-parameter-slots.md)改为首次绑定时创建。新增 `functions` 基准，复核持有函数时的堆占用、首次调用、高频调用与混合脚本。 |
 | 2026-12-25 | [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)完成混合脚本、固定版本真实库和长寿命引擎的对照。下一项为 P4.1 简单函数形参名称表。 |
