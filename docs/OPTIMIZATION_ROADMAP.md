@@ -1,10 +1,9 @@
 # 后续路线与性能优化计划
 
-**2026-12-29 · 下一项为 [P4.3 JSON 序列化](#37-p43-json-序列化)。** [P4.2 JSON 解析](#36-p42-json-解析)已完成三轮真机对照。接下来继续验证标准库和数据处理路径，最后用同一套负载复核整个阶段的收益。
+**2026-12-30 · 下一项为 [P4.4 展开与迭代器](#38-p44-展开与迭代器)。** [P4.3 JSON 序列化](#37-p43-json-序列化)已完成三轮真机对照。接下来验证展开参数和数组元素时的临时列表，最后用同一套负载复核整个阶段的收益。
 
 | 顺序 | 优先级 | 首先验证的问题 | 主要指标 |
 |---|---|---|---|
-| [P4.3 JSON 序列化](#37-p43-json-序列化) | 高 | 能否减少按层拼接时的中间字符串 | 耗时、分配、峰值堆 |
 | [P4.4 展开与迭代器](#38-p44-展开与迭代器) | 高 | 能否消除展开参数和数组元素时的临时列表 | 耗时、分配、GC |
 | [P4.5 普通对象属性存储](#39-p45-普通对象属性存储) | 高 | 空对象及少属性对象持有的属性表占多少空间 | 持有堆差、创建和读写耗时 |
 | [P4.6 数组方法](#310-p46-数组方法) | 中 | 回调、属性访问与结果构造各有哪些可以省去的开销 | 耗时、分配、P95 |
@@ -66,7 +65,7 @@
 | 队列 | 范围 | 说明 |
 |---|---|---|
 | **维护主线** | `DOC-2`（收口）→ `S6.2` → `S2.2` | 保持文档/门禁绿色，持续补运行时边界与真实库覆盖 |
-| **运行时优化** | P4.3 至 P4.9 | 先定位标准库、数据处理和引擎生命周期中的开销，再复核累计收益 |
+| **运行时优化** | P4.4 至 P4.9 | 先定位标准库、数据处理和引擎生命周期中的开销，再复核累计收益 |
 | **性能复测** | `S5.2` | 为每项实验和日常回归提供同机对照方法 |
 | **实验性实现** | 模块阶段 0–9（已完成）、TLA（已完成） | Parser/Provider/图加载/导入属性/链接/环境/namespace/import.meta/动态 import/runModule + 错误定位/预算/取消/恢复加固；TLA 与异步事件循环入口已完成，见 [TLA_DESIGN.md](TLA_DESIGN.md) |
 | **无计划** | 模块加载器、`M2`、`B2`、`PKG1`、范围外能力 | 不估算、不排期、不设启动条件 |
@@ -150,9 +149,9 @@
 
 ### 3.7 P4.3 JSON 序列化
 
-[JSON.stringify](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonBuiltins.kt) 在每层容器收集子串，结束时再拼接。先比较宽对象、长数组与深层嵌套，分别测紧凑输出和缩进输出。尝试让显式栈共用本次序列化的输出缓冲区，逐字符核对转义、空容器、省略属性和数组中的 `null`。
+**已完成。** `551de6b` 让 [JSON.stringify](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/builtins/JsonBuiltins.kt) 的各层容器共用本次调用的输出缓冲区，直接写入转义文本。[回归测试](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/PhaseBJsonTest.kt)覆盖缩进、空位、省略属性、重复引用、回调顺序、重入和异常恢复。
 
-保留 getter、Proxy、`toJSON`、replacer 的执行顺序，以及循环引用和深度检查。只有单独测到峰值堆时才报告峰值变化。
+[三轮真机对照](performance/2026-12-30-json-stringify.md#配对结果)中，[`stringify` 组](PERFORMANCE.md#json-序列化)七项各有 18/18 组更快且分配更少。小对象耗时下降 24.83%，宽对象和长数组下降 16.61% 至 58.65%。64 层嵌套的降幅更大，不能外推到一般脚本。独立采样显示调用期间的已用堆增量下降，强制回收后两版堆差中位数相同。第三轮长数组缩进输出的 GC 次数增加，后续复核时保留该场景。
 
 ### 3.8 P4.4 展开与迭代器
 
@@ -206,8 +205,8 @@
 
 ### M3 运行时性能验证（持续推进）
 
-- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P4.2 JSON 解析](performance/2026-12-26-json-parse.md)。
-- P4.3 至 P4.8 按独立实验推进，每项先验证语义与测量方法。P4.9 用同一套输入复核已保留的改动。
+- 已建立[同机交叉对照方法](PERFORMANCE.md#真机复测)，最新归档为 [P4.3 JSON 序列化](performance/2026-12-30-json-stringify.md)。
+- P4.4 至 P4.8 按独立实验推进，每项先验证语义与测量方法。P4.9 用同一套输入复核已保留的改动。
 - [P4.0 综合负载验证](performance/2026-12-25-integrated-workloads.md)保留路线起点与 P3.9 的对照。当前可比场景以[各项真机基线](PERFORMANCE.md#当前基线)标注的提交和参数为准。
 
 ## 5. 维护与验证方法
@@ -651,7 +650,7 @@ python tools/android_benchmark/run.py --help
 | 宿主生态（已完成） | [HostModule.kt](../vibe-js-host/src/commonMain/kotlin/com/muedsa/js/host/HostModule.kt)、`TextEncodingHost.kt`、`StructuredCloneHost.kt`、`UrlHost.kt`、`HostEcosystemSupport.kt` | L4.5 已完成；只做回归与边界扩展 |
 | Test262 筛选/运行器 | [Test262Selection.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Selection.kt)、[Test262Conformance.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Test262Conformance.kt) | S6.2 / S2.2 |
 | 差分与真实库 | [DifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/DifferentialCases.kt)、[LSeriesDifferentialCases.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/LSeriesDifferentialCases.kt)、[Libraries.kt](../vibe-js-conformance/src/main/kotlin/com/muedsa/js/conformance/Libraries.kt) | S2.2 |
-| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P4.2 至 P4.9 与 S5.2 复测 |
+| 性能 | [真机复测与基线](PERFORMANCE.md)、[Android 工具](../tools/android_benchmark/)、[基准源码](../vibe-js-core/src/jvmBenchmark/kotlin/) | P4.4 至 P4.9 与 S5.2 复测 |
 | 资源约束 | [EngineLimits.kt](../vibe-js-core/src/commonMain/kotlin/com/muedsa/js/runtime/EngineLimits.kt)、[ResourceLimitsTest.kt](../vibe-js-core/src/commonTest/kotlin/com/muedsa/js/ResourceLimitsTest.kt) | R1.3 |
 | 文档 | [README.md](../README.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[COMPATIBILITY.md](COMPATIBILITY.md)、[CONFORMANCE.md](CONFORMANCE.md)、[PERFORMANCE.md](PERFORMANCE.md)、本文件 | 口径维护 |
 
@@ -661,6 +660,7 @@ python tools/android_benchmark/run.py --help
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-30 | 归档 [P4.3 JSON 序列化](performance/2026-12-30-json-stringify.md)的三轮真机对照。新增 `stringify` 组，核对紧凑与缩进输出、预热、GC 和独立堆采样。 |
 | 2026-12-29 | 归档 [P4.2 JSON 解析](performance/2026-12-26-json-parse.md)的三轮真机对照。新增 `json` 基准并复核回调语义、解析耗时、分配和持有解析器时的堆差。 |
 | 2026-12-26 | 整理 P4.2 至 P4.9 的验证顺序、语义边界与对照负载。先验证普通 JSON 解析中的原文记录开销。 |
 | 2026-12-26 | [P4.1 简单函数形参名称表](performance/2026-12-26-lazy-parameter-slots.md)改为首次绑定时创建。新增 `functions` 基准，复核持有函数时的堆占用、首次调用、高频调用与混合脚本。 |

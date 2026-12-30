@@ -6,6 +6,24 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ## 当前基线
 
+### JSON 序列化
+
+**2026-12-30 · `551de6b` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[共用输出缓冲区的对照](performance/2026-12-30-json-stringify.md#复测绝对值)使用 `stringify` 组。下表取保留版的 6 个版本对照进程，每项各预热 32 批、采样 12 批。每批按调用数折算，耗时和累计分配取中位数，GC 取均值，P95 描述批均值。小对象每次基准调用序列化 **100 次**，其余各序列化一次并核对全文。
+
+| 场景 | 调用/批 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 小对象序列化 100 次 | 12 | 3.3933 | 4.6278 | 0.77083 | 0.03356 | 0.4433 |
+| 宽对象紧凑输出 | 48 | 1.4373 | 1.6587 | 0.28385 | 0.01128 | 0.1965 |
+| 宽对象缩进输出 | 48 | 1.5818 | 1.9513 | 0.28809 | 0.01389 | 0.2338 |
+| 长数组紧凑输出 | 10 | 7.3943 | 9.1311 | 1.49063 | 0.07361 | 1.2014 |
+| 长数组缩进输出 | 10 | 8.0524 | 10.0950 | 1.57656 | 0.10139 | 1.8194 |
+| 深层嵌套紧凑输出 | 160 | 0.1758 | 0.2566 | 0.05322 | 0.00252 | 0.0286 |
+| 深层嵌套缩进输出 | 64 | 0.2174 | 0.3841 | 0.07764 | 0.00369 | 0.0393 |
+
+相对 `87936bb`，[三轮共 18 组配对](performance/2026-12-30-json-stringify.md#配对结果)中，每项均有 18/18 组更快且分配更少。小对象耗时下降 24.83%，宽对象下降 56.22% 至 58.65%，长数组下降 16.61% 至 21.55%。64 层嵌套下降 73.26% 至 94.01%，这一幅度仅适用于相应结构。第三轮长数组缩进输出的 GC 次数从 58 增至 73，GC 总耗时从 1,365 降至 1,310 ms。[独立堆采样](performance/2026-12-30-json-stringify.md#独立堆采样)中各项调用期间的已用堆增量均下降，强制回收后两版的堆差中位数相同。
+
 ### JSON 解析
 
 **2026-12-26 · `83c6d9f` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -346,6 +364,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`functions`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 创建后不调用、每隔 1,024 项调用一个、全部调用一次 | 各 1 | 复用 AST，每批重新创建并持有 8,192 个三形参函数。创建和首次调用一起计时 |
 | [`json`](../vibe-js-core/src/jvmBenchmark/kotlin/StandardLibraryBenchmark.kt) | 小对象、10,000 个数字的数组、2,000 个五字段对象的数组、小对象带 `reviver` | 12、2、1、1 | 复用脚本 AST。每次基准调用解析小对象 100 次或大数组 1 次。大文本在计时外生成，回调累计 `context.source` 长度 |
+| [`stringify`](../vibe-js-core/src/jvmBenchmark/kotlin/StandardLibraryBenchmark.kt) | 小对象，随后对 1,024 个属性的对象、4,096 项数组和 64 层嵌套依次测紧凑与两空格缩进输出 | 12、48、48、10、10、160、64 | 复用脚本 AST。小对象每次调用创建一次、序列化 100 次并累加长度。大输入在计时前准备，每次序列化一次并比较全文，批后另核对长度 |
 | [`loops`](../vibe-js-core/src/jvmBenchmark/kotlin/ForLetBenchmark.kt) | 普通 `for (let …)` 求和、数组读取、首轮闭包捕获 | 各 4 | 复用 AST，每次调用固定循环 10,000 次，闭包在循环结束后调用 |
 | [`collections`](../vibe-js-core/src/jvmBenchmark/kotlin/CollectionIterationBenchmark.kt) | Map 与 Set 查找、增删、密集遍历，完整遍历、丢弃迭代器（两种轮数）或提前退出后增删再遍历 | 2、2、4、8、8、8、8 | 前三项分别测 4,096 轮查找、2,048 轮增删和各 64 项遍历 16 次。后四项在计时外准备增删历史，计时内各遍历 256 次 |
 | [`sparse`](../vibe-js-core/src/jvmBenchmark/kotlin/SparseArrayBenchmark.kt) | 顺序写入、逆序填满、空数组写入远端索引、已有连续元素后写入远端索引 | 16、16、256、192 | 复用 AST，每次新建数组，最后一项计入 `split("")` 创建连续元素的成本 |
@@ -415,6 +434,15 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测 [JSON 序列化](performance/2026-12-30-json-stringify.md#复现与核对)时使用 `45a5e2f` 的工具和基准。以下命令复现预热 32 批的基线。`stringify` 组的输入与每批调用数固定，不随 `--iterations` 变化。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 87936bb 551de6b --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites stringify --warmup 32 --samples 12 --cycles 1
+```
 
 复测 [JSON 解析](performance/2026-12-26-json-parse.md#复现与核对)时使用 `436c901` 的工具和基准。以下命令复现预热 50 批的基线。组内四项的输入与解析次数固定，`--iterations` 不改变 JSON 负载。
 
@@ -612,6 +640,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-30](performance/2026-12-30-json-stringify.md) | 小米 9 SE，ARM64 ART | `JSON.stringify` 共用输出缓冲区，对照小对象、宽对象、长数组与深层嵌套的耗时、分配、GC 和调用期间的已用堆增量 |
 | [2026-12-26](performance/2026-12-26-json-parse.md) | 小米 9 SE，ARM64 ART | `JSON.parse` 按需记录字面量原文，对照普通解析与回调路径，核对累计分配、GC 和释放解析器前后的堆差 |
 | [2026-12-26](performance/2026-12-26-lazy-parameter-slots.md) | 小米 9 SE，ARM64 ART | 简单函数首次绑定时创建形参名称表，核对持有堆差、首次调用 P95、高频调用、混合脚本与 GC |
 | [2026-12-25](performance/2026-12-25-integrated-workloads.md) | 小米 9 SE，ARM64 ART | 综合脚本、d3-dsv 与 base64-js 的三条执行路径，复核变量、集合、异步和少调用函数的常驻成本 |
