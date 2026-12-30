@@ -35,7 +35,7 @@ class ScheduleTest(unittest.TestCase):
 
         jobs = ["stringify", f"jsonStringify:6:{100 * compact(small)}"]
         for name, value, calls, pretty_calls in (
-                ("Wide", wide, 4, 4), ("Array", array, 2, 2), ("Deep", deep, 32, 12)):
+                ("Wide", wide, 16, 16), ("Array", array, 4, 4), ("Deep", deep, 64, 32)):
             jobs.append(f"stringify{name}:{calls}:{compact(value)}")
             jobs.append(f"stringify{name}Pretty:{pretty_calls}:{len(json.dumps(value, indent=2))}")
         spec = manifest(2)
@@ -401,8 +401,8 @@ class ReportTest(unittest.TestCase):
         result = (self.folder / "report.md").read_text("utf-8")
         self.assertIn("计入完整文本比较", result)
         self.assertNotIn("循环 20000 次", result)
-        self.assertIn("深层嵌套缩进输出 | 36 | 12 | 2.0000", result)
-        (self.folder / "raw.log").write_text(self.log.replace(",9122,12", ",770,12", 1), "utf-8")
+        self.assertIn("深层嵌套缩进输出 | 36 | 32 | 2.0000", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",9122,32", ",770,32", 1), "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 
