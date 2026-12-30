@@ -37,6 +37,7 @@ open class StandardLibraryBenchmark {
     private lateinit var jsonRecords: Program
     private lateinit var jsonReviver: Program
     private lateinit var jsonStringify: Program
+    private lateinit var stringifyCases: Map<String, Pair<Program, String>>
     private lateinit var arrayMap: Program
     private lateinit var regexpExec: Program
     private lateinit var stringSlice: Program
@@ -140,6 +141,62 @@ open class StandardLibraryBenchmark {
             })();
         """.trimIndent()
         jsonRecords = engine.parse(recordsSource)
+    }
+
+    // 仅为真机 stringify 组准备大输入，避免改变 json 组原有的堆和预热状态。
+    internal fun prepareStringify() = runBlocking {
+        val cases = mutableMapOf<String, Pair<Program, String>>()
+        suspend fun prepare(name: String, compact: String, pretty: String) {
+            engine.registry.defineGlobal("benchInput", JSString(compact))
+            val value = engine.run("JSON.parse(benchInput)")
+            engine.registry.defineGlobal(name, value)
+            cases[name] = engine.parse("JSON.stringify($name)") to compact
+            cases[name + "Pretty"] = engine.parse("JSON.stringify($name, null, 2)") to pretty
+        }
+
+        val fields = (0 until 1024).map { i -> "\"field$i\":\"row-$i\\n\"" }
+        prepare(
+            "stringifyWide",
+            fields.joinToString(",", "{", "}"),
+            fields.joinToString(",\n  ", "{\n  ", "\n}") { it.replace(":", ": ") },
+        )
+        val items = (0 until 4096).map { i ->
+            when (i % 4) {
+                0 -> i.toString()
+                1 -> "\"v-$i\\\"\""
+                2 -> "true"
+                else -> "null"
+            }
+        }
+        prepare(
+            "stringifyArray",
+            items.joinToString(",", "[", "]"),
+            items.joinToString(",\n  ", "[\n  ", "\n]"),
+        )
+        // 单个叶子外层交替套数组与对象。独立构造期望文本，不调用被测的序列化器。
+        val leaf = "\"" + "x".repeat(512) + "\""
+        val deep = "[{\"a\":".repeat(32) + leaf + "}]".repeat(32)
+        val indented = buildString {
+            for (level in 0 until 32) {
+                append("[\n").append("  ".repeat(level * 2 + 1))
+                append("{\n").append("  ".repeat(level * 2 + 2)).append("\"a\": ")
+            }
+            append(leaf)
+            for (level in 31 downTo 0) {
+                append('\n').append("  ".repeat(level * 2 + 1)).append('}')
+                append('\n').append("  ".repeat(level * 2)).append(']')
+            }
+        }
+        prepare("stringifyDeep", deep, indented)
+        stringifyCases = cases
+    }
+
+    internal fun stringify(name: String): Double {
+        val (program, expected) = stringifyCases.getValue(name)
+        val text = (runBlocking { engine.run(program) } as JSString).value
+        // 在本次调用内核对全文，避免为批后校验同时保留多份大字符串。
+        check(text == expected) { "$name 序列化内容不匹配" }
+        return text.length.toDouble()
     }
 
     @TearDown

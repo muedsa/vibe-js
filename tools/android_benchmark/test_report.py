@@ -21,6 +21,33 @@ def manifest(versions=1):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_stringify_outputs_match_independent_json_encoder_at_all_scales(self):
+        # 独立生成各场景的序列化长度，防止把缩进与紧凑输出混用。
+        small = {"a": [1, 2, 3, 4, 5], "b": {"c": "d", "e": [True, False, None]}, "f": "g"}
+        wide = {f"field{i}": f"row-{i}\n" for i in range(1024)}
+        array = [[i, f'v-{i}"', True, None][i % 4] for i in range(4096)]
+        deep = "x" * 512
+        for _ in range(32):
+            deep = [{"a": deep}]
+
+        def compact(value):
+            return len(json.dumps(value, separators=(",", ":")))
+
+        jobs = ["stringify", f"jsonStringify:6:{100 * compact(small)}"]
+        for name, value, calls, pretty_calls in (
+                ("Wide", wide, 4, 4), ("Array", array, 2, 2), ("Deep", deep, 32, 12)):
+            jobs.append(f"stringify{name}:{calls}:{compact(value)}")
+            jobs.append(f"stringify{name}Pretty:{pretty_calls}:{len(json.dumps(value, indent=2))}")
+        spec = manifest(2)
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["stringify"]))
+            self.assertEqual(len(plan), 24)
+            self.assertTrue(all(line.split()[4:] == jobs for line in plan))
+        del spec["harnesses"]["stringify"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["stringify"]))
+
     def test_json_inputs_and_reviver_checksum_do_not_depend_on_loop_scale(self):
         spec = manifest(2)
         for n in (10000, 20000, 100000):
@@ -365,6 +392,17 @@ class ReportTest(unittest.TestCase):
             self.assertIn(info["sha256"], result)
         self.assertIn("d3-dsv · 源码无缓存 | 36 | 3 | 2.0000", result)
         (self.folder / "raw.log").write_text(self.log.replace(",111444,3", ",111443,3", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_stringify_report_rejects_compact_length_for_indented_output(self):
+        self.prepare_log(versions=2, suites=["stringify"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("计入完整文本比较", result)
+        self.assertNotIn("循环 20000 次", result)
+        self.assertIn("深层嵌套缩进输出 | 36 | 12 | 2.0000", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",9122,12", ",770,12", 1), "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 

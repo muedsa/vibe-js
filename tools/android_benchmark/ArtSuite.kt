@@ -30,6 +30,10 @@ internal class ArtSuite(suite: String) : AutoCloseable {
         "async", "operands" -> AsyncBenchmark().apply { setUp() }
         "resolve" -> PromiseResolveBenchmark().apply { setUp() }
         "json" -> StandardLibraryBenchmark().apply { setUp() }
+        "stringify" -> StandardLibraryBenchmark().apply {
+            setUp()
+            prepareStringify()
+        }
         "objects", "members", "closures", "functions" -> ObjectEnvironmentBenchmark().apply { setUp() }
         "lifecycle" -> EngineLifecycleBenchmark()
         "parsing" -> ParsingBenchmark().apply { setUp() }
@@ -168,6 +172,9 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "jsonParseNumbers" -> record { (bench.jsonParseNumbers() as JSNumber).value }
                 "jsonParseRecords" -> record { (bench.jsonParseRecords() as JSNumber).value }
                 "jsonParseReviver" -> record { (bench.jsonParseReviver() as JSNumber).value }
+                "jsonStringify" -> record { (bench.jsonStringify() as JSNumber).value }
+                "stringifyWide", "stringifyWidePretty", "stringifyArray", "stringifyArrayPretty",
+                "stringifyDeep", "stringifyDeepPretty" -> record { bench.stringify(name) }
                 else -> error(name)
             }
             is ObjectEnvironmentBenchmark -> when (name) {
