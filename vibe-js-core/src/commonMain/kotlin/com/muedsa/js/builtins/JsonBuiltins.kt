@@ -2,13 +2,9 @@ package com.muedsa.js.builtins
 
 import com.muedsa.js.runtime.BuiltinRegistry
 import com.muedsa.js.runtime.Interpreter
-import com.muedsa.js.runtime.exception.JSException
-import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSBigInt
 import com.muedsa.js.runtime.value.JSBoolean
 import com.muedsa.js.runtime.value.JSBoxedPrimitive
-import com.muedsa.js.runtime.value.JSFunction
-import com.muedsa.js.runtime.value.JSNativeFunction
 import com.muedsa.js.runtime.value.JSNull
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSObject
@@ -24,7 +20,7 @@ import kotlin.math.min
 /**
  * JSON 对象。
  *
- * - parse：复用 Lexer/Parser 解析为表达式后求值，并支持 reviver；
+ * - parse：使用严格 JSON 语法，支持 reviver 与 context.source；
  * - stringify：自行序列化，支持 replacer（函数/数组）与 space，并处理
  *   undefined/function、NaN/Infinity、循环引用、数字格式与 toJSON。
  */
@@ -148,18 +144,12 @@ object JsonBuiltins {
                     enumerable = true,
                     configurable = true,
                 )
-                val seen = mutableSetOf<JSObject>()
-                val text = serializeProperty(
-                    interpreter = interpreter,
-                    holder = holder,
-                    key = "",
-                    replacer = replacer,
-                    propertyList = propertyList,
-                    gap = gap,
-                    indent = "",
-                    seen = seen,
-                    depth = 0,
-                )
+                val root = resolvePropertyValue(interpreter, holder, "", replacer)
+                val text = when {
+                    root is JSString -> buildString(root.value.length + 2) { appendQuoted(interpreter, root.value) }
+                    root is JSObject && !root.isRawJson -> serializeContainer(interpreter, root, replacer, propertyList, gap)
+                    else -> literalText(interpreter, root)
+                }
                 if (text == null) JSUndefined else JSString(text)
             },
         )
@@ -313,42 +303,13 @@ object JsonBuiltins {
         }
     }
 
-    /**
-     * 序列化 holder[key]；返回 null 表示该值应被忽略。
-     *
-     * 容器序列化使用显式栈而不是 Kotlin 递归，避免 Wasm/Native 在
-     * maxJsonDepth 之前耗尽宿主调用栈。
-     */
-    private suspend fun serializeProperty(
-        interpreter: Interpreter,
-        holder: JSObject,
-        key: String,
-        replacer: JSValue?,
-        propertyList: List<String>?,
-        gap: String,
-        indent: String,
-        seen: MutableSet<JSObject>,
-        depth: Int,
-    ): String? {
-        val value = resolvePropertyValue(interpreter, holder, key, replacer)
-        return serializeResolvedValue(
-            interpreter = interpreter,
-            value = value,
-            replacer = replacer,
-            propertyList = propertyList,
-            gap = gap,
-            indent = indent,
-            seen = seen,
-            depth = depth,
-        )
-    }
-
+    /** 先执行 Get、toJSON 和 replacer，再展开包装对象。null 表示根值或对象属性应省略。 */
     private suspend fun resolvePropertyValue(
         interpreter: Interpreter,
         holder: JSObject,
         key: String,
         replacer: JSValue?,
-    ): JSValue {
+    ): JSValue? {
         var value = interpreter.getV(holder, PropertyKey.Str(key))
 
         // 规范 SerializeJSONProperty 步骤 2：Object 或 BigInt 都要读取 toJSON；
@@ -368,407 +329,120 @@ object JsonBuiltins {
                 listOf(JSString(key), value),
             )
         }
+        if (value is JSBoxedPrimitive) {
+            value = when (val primitive = value.primitive) {
+                is JSNumber -> JSNumber(interpreter.toNumber(value))
+                is JSString -> JSString(interpreter.toStringValue(value))
+                is JSBoolean, is JSBigInt -> primitive
+                else -> value
+            }
+        }
+        if (value is JSBigInt) interpreter.typeError("Do not know how to serialize a BigInt")
+        if (value is JSUndefined || value is JSSymbol || interpreter.isCallable(value)) return null
         return value
     }
 
-    /** 一个等待子值的容器；parts 保存已完成的子串。 */
-    private class JsonFrame(
-        val value: JSObject,
-        val isArray: Boolean,
-        val depth: Int,
-        val indent: String,
-        val childIndent: String,
-        val keys: List<String>?,
-        val length: Long,
-        val propertyKey: String?,
-    ) {
-        var index: Long = 0
-        var keyIndex: Int = 0
-        val parts: MutableList<String> = mutableListOf()
-    }
-
-    /**
-     * 迭代式 SerializeJSONProperty：叶子直接返回文本，容器压入显式栈。
-     */
-    private suspend fun serializeResolvedValue(
-        interpreter: Interpreter,
-        value: JSValue,
-        replacer: JSValue?,
-        propertyList: List<String>?,
-        gap: String,
-        indent: String,
-        seen: MutableSet<JSObject>,
-        depth: Int,
-    ): String? {
-        var resolved = value
-        while (resolved is JSBoxedPrimitive) {
-            when (val primitive = resolved.primitive) {
-                is JSNumber -> resolved = JSNumber(interpreter.toNumber(resolved))
-                is JSString -> resolved = JSString(interpreter.toStringValue(resolved))
-                is JSBoolean -> resolved = primitive
-                is JSBigInt -> interpreter.typeError("Do not know how to serialize a BigInt")
-                else -> break
-            }
-        }
-        if (resolved is JSObject && resolved.isRawJson) {
-            return (resolved.getOwnDataValue(PropertyKey.Str("rawJSON")) as? JSString)?.value
-                ?: "null"
-        }
-        if (!isJsonContainer(interpreter, resolved)) {
-            return serializeJsonLeaf(interpreter, resolved)
-        }
-
-        val container = resolved as JSObject
-        val root = newFrame(
-            interpreter = interpreter,
-            value = container,
-            parent = null,
-            propertyKey = null,
-            propertyList = propertyList,
-            gap = gap,
-            indent = indent,
-            depth = depth,
-            seen = seen,
-        )
-        val stack = ArrayDeque<JsonFrame>()
-        stack.addLast(root)
-        while (stack.isNotEmpty()) {
-            val frame = stack.last()
-            val key = nextKey(frame)
-            if (key == null) {
-                val text = finishFrame(interpreter, frame, gap)
-                seen.remove(frame.value)
-                stack.removeLast()
-                val parent = stack.lastOrNull()
-                if (parent == null) return text
-                appendChild(interpreter, parent, frame.propertyKey ?: "", text, gap)
-                continue
-            }
-
-            interpreter.checkExecution()
-            val child = resolvePropertyValue(interpreter, frame.value, key, replacer)
-            if (child is JSObject && child.isRawJson) {
-                val raw = (child.getOwnDataValue(PropertyKey.Str("rawJSON")) as? JSString)?.value ?: "null"
-                appendChild(interpreter, frame, key, raw, gap)
-                continue
-            }
-            var unwrapped = child
-            while (unwrapped is JSBoxedPrimitive) {
-                when (val primitive = unwrapped.primitive) {
-                    is JSNumber -> unwrapped = JSNumber(interpreter.toNumber(unwrapped))
-                    is JSString -> unwrapped = JSString(interpreter.toStringValue(unwrapped))
-                    is JSBoolean -> unwrapped = primitive
-                    is JSBigInt -> interpreter.typeError("Do not know how to serialize a BigInt")
-                    else -> break
-                }
-            }
-            if (isJsonContainer(interpreter, unwrapped)) {
-                val childFrame = newFrame(
-                    interpreter = interpreter,
-                    value = unwrapped as JSObject,
-                    parent = frame,
-                    propertyKey = if (frame.isArray) null else key,
-                    propertyList = propertyList,
-                    gap = gap,
-                    indent = frame.childIndent,
-                    depth = frame.depth,
-                    seen = seen,
-                )
-                stack.addLast(childFrame)
-            } else {
-                val leaf = serializeJsonLeaf(interpreter, unwrapped)
-                if (leaf != null) appendChild(interpreter, frame, key, leaf, gap)
-                else if (frame.isArray) appendChild(interpreter, frame, key, "null", gap)
-            }
-        }
-        return null
-    }
-
-    private fun isJsonContainer(interpreter: Interpreter, value: JSValue): Boolean =
-        value is JSObject && !interpreter.isCallable(value)
-
-    private suspend fun serializeJsonLeaf(interpreter: Interpreter, value: JSValue): String? = when (value) {
+    /** 仅处理无需加引号的字面量。rawJSON 的文本已经过语法校验。 */
+    private suspend fun literalText(interpreter: Interpreter, value: JSValue?): String? = when (value) {
+        null -> null
         is JSNull -> "null"
-        is JSUndefined -> null
         is JSBoolean -> value.value.toString()
         is JSNumber -> if (value.value.isFinite()) NumberFormatting.toString(value.value) else "null"
-        is JSString -> quote(interpreter, value.value)
-        is JSSymbol -> null
-        is JSBigInt -> interpreter.typeError("Do not know how to serialize a BigInt")
-        is JSFunction, is JSNativeFunction -> null
-        else -> null
+        is JSObject -> (interpreter.getV(value, PropertyKey.Str("rawJSON")) as? JSString)?.value ?: "null"
+        else -> error("Unexpected JSON literal")
+    }
+
+    /** 数组只快照长度，对象只快照属性名，值仍在遍历时按顺序读取。 */
+    private class JsonFrame(
+        val value: JSObject,
+        val keys: List<String>?,
+        val length: Long,
+    ) {
+        val isArray: Boolean get() = keys == null
+        private var index = 0L
+        var hasOutput = false
+
+        fun nextKey(): String? {
+            if (index >= length) return null
+            val current = index++
+            return if (keys == null) current.toString() else keys[current.toInt()]
+        }
     }
 
     private suspend fun newFrame(
         interpreter: Interpreter,
         value: JSObject,
-        parent: JsonFrame?,
-        propertyKey: String?,
         propertyList: List<String>?,
-        gap: String,
-        indent: String,
         depth: Int,
         seen: MutableSet<JSObject>,
     ): JsonFrame {
         if (!seen.add(value)) interpreter.typeError("Converting circular structure to JSON")
-        val containerDepth = depth + 1
-        checkJsonStringifyDepth(interpreter, containerDepth)
-        val isArray = interpreter.isArray(value)
-        val keys = if (isArray) {
-            null
-        } else {
-            propertyList ?: interpreter.internalOwnPropertyKeys(value)
-                .filterIsInstance<PropertyKey.Str>()
-                .filter { interpreter.internalGetOwnProperty(value, it)?.enumerable == true }
-                .map { it.value }
+        checkJsonStringifyDepth(interpreter, depth)
+        if (interpreter.isArray(value)) {
+            return JsonFrame(value, null, interpreter.lengthOfArrayLike(value))
         }
-        val length = if (isArray) interpreter.lengthOfArrayLike(value) else 0L
-        return JsonFrame(
-            value = value,
-            isArray = isArray,
-            depth = containerDepth,
-            indent = indent,
-            childIndent = parent?.childIndent?.plus(gap) ?: indent + gap,
-            keys = keys,
-            length = length,
-            propertyKey = propertyKey,
-        )
-    }
-
-    private fun nextKey(frame: JsonFrame): String? =
-        if (frame.isArray) {
-            if (frame.index >= frame.length) null else (frame.index++).toString()
-        } else {
-            val keys = frame.keys ?: return null
-            if (frame.keyIndex >= keys.size) null else keys[frame.keyIndex++]
-        }
-
-    private suspend fun appendChild(
-        interpreter: Interpreter,
-        frame: JsonFrame,
-        key: String,
-        text: String,
-        gap: String,
-    ) {
-        if (frame.isArray) {
-            frame.parts.add(text)
-        } else {
-            val separator = if (gap.isEmpty()) ":" else ": "
-            frame.parts.add("${quote(interpreter, key)}$separator$text")
-        }
-    }
-
-    private fun finishFrame(interpreter: Interpreter, frame: JsonFrame, gap: String): String {
-        if (frame.isArray) {
-            return if (gap.isEmpty() || frame.parts.isEmpty()) {
-                "[${frame.parts.joinToString(",")}]"
-            } else {
-                "[\n${frame.childIndent}${frame.parts.joinToString(",\n${frame.childIndent}")}\n${frame.indent}]"
-            }
-        }
-        return if (gap.isEmpty() || frame.parts.isEmpty()) {
-            "{${frame.parts.joinToString(",")}}"
-        } else {
-            "{\n${frame.childIndent}${frame.parts.joinToString(",\n${frame.childIndent}")}\n${frame.indent}}"
-        }
-    }
-
-    /** 序列化入口：包装对象先按内部槽展开（ToNumber/ToString/[[BooleanData]]）。 */
-    private suspend fun serializeValue(
-        interpreter: Interpreter,
-        value: JSValue,
-        replacer: JSValue?,
-        propertyList: List<String>?,
-        gap: String,
-        indent: String,
-        seen: MutableSet<JSObject>,
-        depth: Int,
-    ): String? {
-        if (value is JSBoxedPrimitive) {
-            when (val primitive = value.primitive) {
-                is JSNumber -> return serializeValue(
-                    interpreter,
-                    JSNumber(interpreter.toNumber(value)),
-                    replacer,
-                    propertyList,
-                    gap,
-                    indent,
-                    seen,
-                    depth,
-                )
-
-                is JSString -> return serializeValue(
-                    interpreter,
-                    JSString(interpreter.toStringValue(value)),
-                    replacer,
-                    propertyList,
-                    gap,
-                    indent,
-                    seen,
-                    depth,
-                )
-
-                is JSBoolean -> return serializeValue(
-                    interpreter,
-                    primitive,
-                    replacer,
-                    propertyList,
-                    gap,
-                    indent,
-                    seen,
-                    depth,
-                )
-
-                // BigInt 包装对象按内部槽取出后与 BigInt 原始值一样抛 TypeError
-                is JSBigInt -> interpreter.typeError("Do not know how to serialize a BigInt")
-
-                else -> Unit
-            }
-        }
-        return serializeUnboxedValue(
-            interpreter,
-            value,
-            replacer,
-            propertyList,
-            gap,
-            indent,
-            seen,
-            depth,
-        )
-    }
-
-    private suspend fun serializeUnboxedValue(
-        interpreter: Interpreter,
-        value: JSValue,
-        replacer: JSValue?,
-        propertyList: List<String>?,
-        gap: String,
-        indent: String,
-        seen: MutableSet<JSObject>,
-        depth: Int,
-    ): String? = when (value) {
-        is JSNull -> "null"
-        is JSUndefined -> null
-        is JSBoolean -> value.value.toString()
-        is JSNumber -> if (value.value.isFinite()) NumberFormatting.toString(value.value) else "null"
-        is JSString -> quote(interpreter, value.value)
-        is JSSymbol -> null
-        // JSON 文本无法无损表示 BigInt，规范要求抛 TypeError
-        is JSBigInt -> interpreter.typeError("Do not know how to serialize a BigInt")
-        is JSFunction, is JSNativeFunction -> null
-
-        is JSArray -> serializeJsonArray(
-            interpreter = interpreter,
-            array = value,
-            replacer = replacer,
-            propertyList = propertyList,
-            gap = gap,
-            indent = indent,
-            seen = seen,
-            depth = depth,
-        )
-
-        is JSObject -> {
-            // 规范：IsArray(value) 为真按数组序列化（Proxy 包数组也进入该分支）
-            if (interpreter.isArray(value)) {
-                return serializeJsonArray(
-                    interpreter = interpreter,
-                    array = value,
-                    replacer = replacer,
-                    propertyList = propertyList,
-                    gap = gap,
-                    indent = indent,
-                    seen = seen,
-                    depth = depth,
-                )
-            }
-            if (!seen.add(value)) {
-                interpreter.typeError("Converting circular structure to JSON")
-            }
-            val containerDepth = depth + 1
-            try {
-                checkJsonStringifyDepth(interpreter, containerDepth)
-                val keys = propertyList ?: interpreter.internalOwnPropertyKeys(value)
-                    .filterIsInstance<PropertyKey.Str>()
-                    .filter { interpreter.internalGetOwnProperty(value, it)?.enumerable == true }
-                    .map { it.value }
-                val childIndent = indent + gap
-                val parts = ArrayList<String>()
-                for (propertyKey in keys) {
-                    interpreter.checkExecution()
-                    val serialized = serializeProperty(
-                        interpreter = interpreter,
-                        holder = value,
-                        key = propertyKey,
-                        replacer = replacer,
-                        propertyList = propertyList,
-                        gap = gap,
-                        indent = childIndent,
-                        seen = seen,
-                        depth = containerDepth,
-                    ) ?: continue
-                    val separator = if (gap.isEmpty()) ":" else ": "
-                    parts.add("${quote(interpreter, propertyKey)}$separator$serialized")
-                }
-                if (gap.isEmpty() || parts.isEmpty()) {
-                    "{${parts.joinToString(",")}}"
-                } else {
-                    "{\n$childIndent${parts.joinToString(",\n$childIndent")}\n$indent}"
-                }
-            } finally {
-                seen.remove(value)
-            }
-        }
+        val keys = propertyList ?: interpreter.internalOwnPropertyKeys(value)
+            .filterIsInstance<PropertyKey.Str>()
+            .filter { interpreter.internalGetOwnProperty(value, it)?.enumerable == true }
+            .map { it.value }
+        return JsonFrame(value, keys, keys.size.toLong())
     }
 
     /**
-     * SerializeJSONArray：通过 [[Get]] 读取 length 与每个索引。
-     *
-     * 使用通用于 JSArray 与 Proxy 的路径：Proxy 数组必须触发 get trap，
-     * 且 length 按 LengthOfArrayLike 读取（可被 trap 覆盖）。
+     * 显式栈避免占用宿主调用栈。每次 stringify 独立持有一个输出缓冲区，
+     * 子容器直接写入最终位置，退栈时只补结束符，回调重入不会共享半成品。
      */
-    private suspend fun serializeJsonArray(
+    private suspend fun serializeContainer(
         interpreter: Interpreter,
-        array: JSObject,
+        root: JSObject,
         replacer: JSValue?,
         propertyList: List<String>?,
         gap: String,
-        indent: String,
-        seen: MutableSet<JSObject>,
-        depth: Int,
     ): String {
-        if (!seen.add(array)) {
-            interpreter.typeError("Converting circular structure to JSON")
-        }
-        val containerDepth = depth + 1
-        try {
-            checkJsonStringifyDepth(interpreter, containerDepth)
-            val length = interpreter.lengthOfArrayLike(array)
-            val childIndent = indent + gap
-            val parts = ArrayList<String>(length.toInt().coerceAtMost(1024))
-            for (index in 0 until length) {
-                interpreter.checkExecution()
-                val serialized = serializeProperty(
-                    interpreter = interpreter,
-                    holder = array,
-                    key = index.toString(),
-                    replacer = replacer,
-                    propertyList = propertyList,
-                    gap = gap,
-                    indent = childIndent,
-                    seen = seen,
-                    depth = containerDepth,
-                )
-                parts.add(serialized ?: "null")
+        val seen = mutableSetOf<JSObject>()
+        val stack = ArrayDeque<JsonFrame>()
+        val output = StringBuilder()
+        val indent = if (gap.isEmpty()) null else StringBuilder(gap)
+        val first = newFrame(interpreter, root, propertyList, 1, seen)
+        stack.addLast(first)
+        output.append(if (first.isArray) '[' else '{')
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            val key = frame.nextKey()
+            if (key == null) {
+                if (indent != null) {
+                    indent.setLength(indent.length - gap.length)
+                    if (frame.hasOutput) output.append('\n').append(indent)
+                }
+                output.append(if (frame.isArray) ']' else '}')
+                seen.remove(frame.value)
+                stack.removeLast()
+                continue
             }
-            return if (gap.isEmpty() || parts.isEmpty()) {
-                "[${parts.joinToString(",")}]"
-            } else {
-                "[\n$childIndent${parts.joinToString(",\n$childIndent")}\n$indent]"
+
+            interpreter.checkExecutionInline()
+            val child = resolvePropertyValue(interpreter, frame.value, key, replacer)
+            // 对象省略不可序列化的属性，数组需保留位置。确认输出后才能写分隔符。
+            if (child == null && !frame.isArray) continue
+            if (frame.hasOutput) output.append(',')
+            frame.hasOutput = true
+            if (indent != null) output.append('\n').append(indent)
+            if (!frame.isArray) {
+                output.appendQuoted(interpreter, key)
+                output.append(if (indent == null) ":" else ": ")
             }
-        } finally {
-            seen.remove(array)
+            when {
+                child is JSString -> output.appendQuoted(interpreter, child.value)
+                child is JSObject && !child.isRawJson -> {
+                    val next = newFrame(interpreter, child, propertyList, stack.size + 1, seen)
+                    stack.addLast(next)
+                    output.append(if (next.isArray) '[' else '{')
+                    indent?.append(gap)
+                }
+                else -> output.append(literalText(interpreter, child) ?: "null")
+            }
         }
+        return output.toString()
     }
 
     /** JSON.stringify 与 JSON.parse 共用 maxJsonDepth，越界时按现有错误模型抛 RangeError。 */
@@ -782,42 +456,40 @@ object JsonBuiltins {
     }
 
     /** JSON 字符串转义（孤立代理项按 well-formed JSON.stringify 转义）。 */
-    private suspend fun quote(interpreter: Interpreter, text: String): String {
-        val builder = StringBuilder(text.length + 2)
-        builder.append('"')
+    private suspend fun StringBuilder.appendQuoted(interpreter: Interpreter, text: String) {
+        append('"')
         var index = 0
         while (index < text.length) {
             // 超长字符串按字符规模消费检查点，避免单次 stringify 长时间占用。
-            if (index % 4096 == 0) interpreter.checkExecution()
+            if (index % 4096 == 0) interpreter.checkExecutionInline()
             val c = text[index]
             when (c) {
-                '"' -> builder.append("\\\"")
-                '\\' -> builder.append("\\\\")
-                '\b' -> builder.append("\\b")
-                '\u000C' -> builder.append("\\f")
-                '\n' -> builder.append("\\n")
-                '\r' -> builder.append("\\r")
-                '\t' -> builder.append("\\t")
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
                 else -> {
                     if (c.code < 0x20) {
-                        builder.append("\\u")
-                        builder.append(c.code.toString(16).padStart(4, '0'))
+                        append("\\u")
+                        append(c.code.toString(16).padStart(4, '0'))
                     } else if (c.isHighSurrogate() && index + 1 < text.length &&
                         text[index + 1].isLowSurrogate()
                     ) {
-                        builder.append(c).append(text[index + 1])
+                        append(c).append(text[index + 1])
                         index++
                     } else if (c.isSurrogate()) {
-                        builder.append("\\u")
-                        builder.append(c.code.toString(16).padStart(4, '0'))
+                        append("\\u")
+                        append(c.code.toString(16).padStart(4, '0'))
                     } else {
-                        builder.append(c)
+                        append(c)
                     }
                 }
             }
             index++
         }
-        builder.append('"')
-        return builder.toString()
+        append('"')
     }
 }
