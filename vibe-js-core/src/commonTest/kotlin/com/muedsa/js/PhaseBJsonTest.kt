@@ -52,6 +52,183 @@ class PhaseBJsonTest {
     }
 
     @Test
+    fun `JSON stringify 缩进只分隔实际输出的成员并保留数组空位`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val actual = runtime.evalString(
+                """
+                const skip = Symbol("skip");
+                const data = {
+                  before: undefined,
+                  empty: { x: skip, y: function () {} },
+                  middle: skip,
+                  list: [[], {}, , undefined, skip, function () {}, { value: 0 }],
+                  after: undefined
+                };
+                JSON.stringify(data, null, 2);
+                """.trimIndent(),
+            )
+            assertEquals(
+                """
+                {
+                  "empty": {},
+                  "list": [
+                    [],
+                    {},
+                    null,
+                    null,
+                    null,
+                    null,
+                    {
+                      "value": 0
+                    }
+                  ]
+                }
+                """.trimIndent(),
+                actual,
+            )
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON stringify 转义键和值并保留原始数字和重复引用`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val actual = runtime.evalString(
+                """
+                const item = {
+                  'a"\u0001': '\t\\\n\ud800X\udc00\ud83d\ude00',
+                  raw: JSON.rawJSON("1.00e+2"),
+                  n: new Number(-0)
+                };
+                JSON.stringify([item, item, NaN, Infinity], ["raw", "n", 'a"\u0001', "raw"]);
+                """.trimIndent(),
+            )
+            val item = """{"raw":1.00e+2,"n":0,"a\"\u0001":"\t\\\n\ud800X\udc00😀"}"""
+            assertEquals("[$item,$item,null,null]", actual)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON stringify 保留属性快照及代理读取与回调顺序并隔离重入`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                const log = [];
+                const data = {
+                  get first() {
+                    log.push("getter");
+                    delete this.last;
+                    this.added = 2;
+                    return {
+                      toJSON(key) {
+                        log.push("toJSON:" + key);
+                        return { inner: JSON.stringify([3]) };
+                      }
+                    };
+                  },
+                  last: 1
+                };
+                const proxy = new Proxy(data, {
+                  get(target, key) {
+                    log.push("get:" + key);
+                    return target[key];
+                  }
+                });
+                const text = JSON.stringify(proxy, function (key, value) {
+                  log.push("replace:" + key);
+                  return value;
+                });
+                text + "|" + log.join(",");
+                """.trimIndent(),
+            )
+            assertEquals(
+                """{"first":{"inner":"[3]"}}|get:toJSON,replace:,get:first,getter,toJSON:first,replace:first,replace:inner,get:last,replace:last""",
+                result,
+            )
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON stringify 中途抛错后同一对象可重新序列化并正确省略根值`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                const data = { ok: [1], fail: { n: 2 } };
+                const errors = [];
+                try {
+                  JSON.stringify(data, function (key, value) {
+                    if (key === "n") {
+                      throw new Error("stop");
+                    }
+                    return value;
+                  }, 2);
+                } catch (e) {
+                  errors.push(e.message);
+                }
+                data.fail = data;
+                try {
+                  JSON.stringify(data);
+                } catch (e) {
+                  errors.push(e.name);
+                }
+                data.fail = undefined;
+                const omitted = JSON.stringify(data, () => undefined);
+                [errors.join(","), JSON.stringify(data), omitted === undefined].join("|");
+                """.trimIndent(),
+            )
+            assertEquals("""stop,TypeError|{"ok":[1]}|true""", result)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
+    fun `JSON stringify 深层交错容器在退栈后恢复相邻属性的缩进`() = runTest {
+        val runtime = TestRuntime()
+        try {
+            val result = runtime.evalString(
+                """
+                let nested = "end";
+                for (let i = 0; i < 128; i++) {
+                  nested = [{ a: nested }];
+                }
+                JSON.stringify({ nested, last: [] }, null, ".");
+                """.trimIndent(),
+            )
+            val expected = buildString {
+                appendLine("{")
+                append(".\"nested\": ")
+                for (level in 1..128) {
+                    appendLine('[')
+                    append(".".repeat(2 * level)).appendLine('{')
+                    append(".".repeat(2 * level + 1)).append("\"a\": ")
+                }
+                appendLine("\"end\"")
+                for (level in 128 downTo 1) {
+                    append(".".repeat(2 * level)).appendLine('}')
+                    append(".".repeat(2 * level - 1)).append(']')
+                    if (level > 1) appendLine()
+                }
+                appendLine(',')
+                appendLine(".\"last\": []")
+                append('}')
+            }
+            assertEquals(expected, result)
+        } finally {
+            runtime.engine.close()
+        }
+    }
+
+    @Test
     fun `JSON parse reviver`() = runTest {
         val runtime = TestRuntime()
         assertEquals(
