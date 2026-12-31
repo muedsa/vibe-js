@@ -7133,7 +7133,7 @@ class Interpreter(
         // 规范把 TypeError 推迟到 IteratorNext 真正调用 next 时。
         // 这样“目标引用求值中挂起”的赋值解构可以先取得迭代器再挂起，
         // 之后 return() 触发 IteratorClose 时仍能按规范关闭（见 dstr 用例）。
-        val nextMethod = getV(iteratorValue, PropertyKey.Str("next"))
+        val nextMethod = getV(iteratorValue, PropertyKey.NEXT)
         return IteratorRecord(iteratorValue, nextMethod)
     }
 
@@ -7144,8 +7144,8 @@ class Interpreter(
         if (result !is JSObject) {
             throw typeError("Iterator result is not an object")
         }
-        if (toBoolean(getV(result, PropertyKey.Str("done")))) return null
-        return getV(result, PropertyKey.Str("value"))
+        if (toBoolean(getV(result, PropertyKey.DONE))) return null
+        return getV(result, PropertyKey.VALUE)
     }
 
     /**
@@ -7613,7 +7613,7 @@ class Interpreter(
         }
         val record = IteratorRecord(
             iteratorValue,
-            getV(iteratorValue, PropertyKey.Str("next")),
+            getV(iteratorValue, PropertyKey.NEXT),
         )
         while (true) {
             val next = iteratorNext(record) ?: break

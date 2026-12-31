@@ -194,7 +194,7 @@ internal object IteratorBuiltins {
             if (result !is JSObject) {
                 interpreter.typeError("Iterator result is not an object")
             }
-            return interpreter.toBoolean(interpreter.getV(result, PropertyKey.Str("done")))
+            return interpreter.toBoolean(interpreter.getV(result, PropertyKey.DONE))
         }
 
         /** strict 模式长度不一致：关闭所有 open 迭代器后抛 TypeError。 */
@@ -262,10 +262,10 @@ internal object IteratorBuiltins {
     ): JSObject {
         val result = JSObject(prototype = interpreter.intrinsics.objectPrototype)
         result.defineDataProperty(
-            PropertyKey.Str("value"), value, writable = true, enumerable = true, configurable = true,
+            PropertyKey.VALUE, value, writable = true, enumerable = true, configurable = true,
         )
         result.defineDataProperty(
-            PropertyKey.Str("done"), JSBoolean.getJsBoolean(done),
+            PropertyKey.DONE, JSBoolean.getJsBoolean(done),
             writable = true, enumerable = true, configurable = true,
         )
         return result
@@ -276,7 +276,7 @@ internal object IteratorBuiltins {
         if (value !is JSObject) {
             interpreter.typeError("Iterator helper called on non-object")
         }
-        val next = interpreter.getV(value, PropertyKey.Str("next"))
+        val next = interpreter.getV(value, PropertyKey.NEXT)
         return DirectIterator(value, next)
     }
 
@@ -337,10 +337,10 @@ internal object IteratorBuiltins {
         if (result !is JSObject) {
             interpreter.typeError("Iterator result is not an object")
         }
-        if (interpreter.toBoolean(interpreter.getV(result, PropertyKey.Str("done")))) {
+        if (interpreter.toBoolean(interpreter.getV(result, PropertyKey.DONE))) {
             return null
         }
-        return interpreter.getV(result, PropertyKey.Str("value"))
+        return interpreter.getV(result, PropertyKey.VALUE)
     }
 
     /** IteratorClose：normal 完成要求 return 结果为对象；throwCompletion 忽略关闭错误。 */

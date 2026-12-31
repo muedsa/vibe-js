@@ -32,5 +32,10 @@ sealed class PropertyKey {
         val PROTOTYPE = Str("prototype")
         val NAME = Str("name")
         val MESSAGE = Str("message")
+
+        // 迭代协议逐项读写固定名称。仅复用不可变的键，每次取值仍执行完整的属性查找。
+        internal val NEXT = Str("next")
+        internal val DONE = Str("done")
+        internal val VALUE = Str("value")
     }
 }
