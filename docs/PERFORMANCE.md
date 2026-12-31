@@ -6,6 +6,23 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ## 当前基线
 
+### 普通对象属性表
+
+**2026-12-31 · `9b052ca` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[首次写入时建表的对照](performance/2026-12-31-lazy-own-properties.md#复测绝对值)使用 `ownprops` 组。每次基准调用创建并持有 10,000 个实例直到校验。下表取保留版的 6 个对照进程，每项各预热 24 批、采样 12 批。按每批调用数折算后，耗时和累计分配取中位数，GC 取均值，P95 描述批均值。
+
+| 场景 | 调用/批 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 空对象 | 2 | 102.5785 | 113.0370 | 22.53906 | 0.99306 | 26.5486 |
+| 空对象首次写入 | 2 | 154.6424 | 172.6917 | 29.10938 | 1.06944 | 69.5417 |
+| 单属性对象 | 2 | 138.1792 | 142.9524 | 24.60156 | 0.97917 | 56.8681 |
+| 四属性对象 | 1 | 192.9694 | 225.0157 | 27.50000 | 0.98611 | 100.9722 |
+| 双元素密集数组 | 2 | 130.5251 | 138.2880 | 24.50781 | 0.97917 | 50.4097 |
+| JSON 解析双元素数组 | 2 | 29.3961 | 38.4142 | 9.18524 | 0.23611 | 15.8819 |
+
+[独立堆检查](performance/2026-12-31-lazy-own-properties.md#持有对象时的堆占用)中，空对象和两种只用索引的数组每个少占 **56 字节**，首次写入普通自有属性后差异消失。相对 `71cd4d3`，[两轮共 12 组配对](performance/2026-12-31-lazy-own-properties.md#配对结果)中，这三项各有 12/12 组少分配，降幅分别为 2.33%、2.13%、5.50%。空对象和密集数组创建耗时分别下降 9.28%、4.61%，仅复测超过同轮 A/A 波动。首次写入的 GC 总次数从 246 增至 254。
+
 ### JSON 序列化
 
 **2026-12-30 · `551de6b` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
@@ -25,6 +42,23 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 相对 `87936bb`，[三轮共 18 组配对](performance/2026-12-30-json-stringify.md#配对结果)中，每项均有 18/18 组更快且分配更少。小对象耗时下降 24.83%，宽对象下降 56.22% 至 58.65%，长数组下降 16.61% 至 21.55%。64 层嵌套下降 73.26% 至 94.01%，这一幅度仅适用于相应结构。第三轮长数组缩进输出的 GC 次数从 58 增至 73，GC 总耗时从 1,365 降至 1,310 ms。[独立堆采样](performance/2026-12-30-json-stringify.md#独立堆采样)中各项调用期间的已用堆增量均下降，强制回收后两版的堆差中位数相同。
 
 ### JSON 解析
+
+#### 普通对象属性表改动后复测
+
+**2026-12-31 · `9b052ca` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[两次同参数复测](performance/2026-12-31-lazy-own-properties.md#json-解析与尾延迟)各有 6 个保留版对照进程，每项预热 50 批、采样 20 批。下表每格依次列出两次结果。按每批调用数折算后，耗时和累计分配取中位数，GC 取均值。小对象每次基准调用解析 100 次。
+
+| 场景 | 调用/批 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 小对象解析 100 次 | 12 | 2.2077 / 2.0081 | 3.5120 / 3.6099 | 0.58594 / 0.58594 | 0.02083 / 0.02153 | 0.4521 / 0.4569 |
+| 解析 10000 个数字 | 2 | 6.1957 / 6.2396 | 12.0011 / 12.5077 | 2.15623 / 2.15596 | 0.05833 / 0.06667 | 1.5083 / 1.8542 |
+| 解析 2000 个五字段对象 | 1 | 12.5060 / 12.7809 | 32.9877 / 33.1440 | 4.43750 / 4.43750 | 0.14167 / 0.13333 | 8.2000 / 7.7000 |
+| 小对象带 reviver 解析 100 次 | 1 | 14.3578 / 14.7791 | 33.2109 / 25.7328 | 4.20312 / 4.20312 | 0.15000 / 0.14167 | 4.2417 / 2.9083 |
+
+相对 `71cd4d3`，含首轮在内的三轮小对象普通解析均少分配，18 组配对降幅中位数为 1.78%。四项耗时变化都在同轮 A/A 波动内。带 `reviver` 的两次复测 P95 一升一降，正式采样后段仍有加速，保留两轮结果供后续核对。
+
+#### 原始字面量按需记录
 
 **2026-12-26 · `83c6d9f` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
@@ -207,6 +241,20 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 ### 成员读写
 
+#### 按需建表后的成员读写
+
+**2026-12-31 · `9b052ca` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
+
+[成员读写对照](performance/2026-12-31-lazy-own-properties.md#对象读写与混合脚本)沿用每进程预热 30 批、采样 16 批，每次调用循环 1,000 轮。下表取保留版 6 个对照进程的批均值，耗时和累计分配取中位数，GC 取均值。相对 `71cd4d3`，三项配对耗时降幅依次为 0.80%、−1.26%、0.21%，均在同轮 A/A 波动内。
+
+| 场景 | 每批调用数 | 耗时中位数（ms） | P95（ms） | 分配（MiB） | GC 次数 | GC 耗时（ms） |
+|---|---:|---:|---:|---:|---:|---:|
+| 固定对象读取 | 40 | 2.5134 | 2.7564 | 0.62344 | 0.02474 | 0.3768 |
+| 固定对象写入 | 40 | 1.9315 | 2.1740 | 0.46289 | 0.01797 | 0.2799 |
+| 交替对象读写 | 24 | 5.3581 | 5.8379 | 1.33594 | 0.05382 | 0.8876 |
+
+#### 表达式求值后复测
+
 **2026-12-24 · `3e0cdab` · 小米 9 SE · Android 15（API 35）· ARM64 ART 2.1.0**
 
 数据取自[表达式求值后的成员复测](performance/2026-12-24-expression-evaluation.md#复测绝对值)。每次调用循环 1,000 轮。每个场景取候选版 6 个对照进程，每进程预热 30 批、采样 16 批。耗时和分配按批折算到每次调用，P95 描述批均值，GC 按调用取平均值。
@@ -347,6 +395,8 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 
 2026-12-23 的[普通脚本解析对照](performance/2026-12-23-template-cache.md#普通脚本解析对照)为避免 ART 分配计数异常，使用了更大的批次。四项耗时变化在复测中均落在同轮 A/A 波动范围内，保留原批次的基线。
 
+2026-12-31 的[对象与混合脚本对照](performance/2026-12-31-lazy-own-properties.md#对象读写与混合脚本)使用不同的预热或采样批数，保留原基线。`objects` 组包含单个五属性字面量，批量创建 10,000 个对象见[普通对象属性表](#普通对象属性表)。
+
 ## 选择基准组
 
 按要验证的路径选择 `--suites`。同一组内按表中顺序运行，每个场景先预热再采样。**一个批次是一个样本**。短操作在同一批内连续调用多次，降低计时开销和 ART 分配计数更新粒度的影响。各场景的固定调用数与预期结果见[场景清单](../tools/android_benchmark/workloads.py)。
@@ -361,6 +411,7 @@ Vibe JS 用同一台 Android 真机上的 ART 进程验证移动端执行耗时�
 | [`identifiers`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 局部变量读取、自增、复合赋值、全局变量自增 | 各 1 | 与 `compute` 共用源码和 `--iterations`，独立启动进程 |
 | [`globals`](../vibe-js-core/src/jvmBenchmark/kotlin/ComputeBenchmark.kt) | 全局变量读取、写入、复合赋值 | 20,000 轮时为 2、2、3 | 复用顶层 `var` 脚本的 AST。按 `--iterations` 调整每批调用数，读写各至少 40,000 轮，复合赋值至少 50,000 轮，逐次核对结果 |
 | [`members`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 固定对象读取、固定对象写入、交替对象读写 | 40、40、24 | 每次调用固定循环 1,000 轮。前两项复用 `objects` 的脚本，第三项逐轮切换两个对象。独立预热和采样 |
+| [`ownprops`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 空对象、首次写入、单属性、四属性、双元素密集数组、JSON 双元素子数组 | 2、2、2、1、2、2 | 复用 AST，每次创建 10,000 个实例并保留到校验。最后一项在计时前准备 JSON 文本，计入解析 |
 | [`closures`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 闭包内读取 4 个外层变量 | 32 | 复用 `objects` 的闭包脚本，每次调用固定循环 1,000 轮。单独预热和采样 |
 | [`functions`](../vibe-js-core/src/jvmBenchmark/kotlin/ObjectEnvironmentBenchmark.kt) | 创建后不调用、每隔 1,024 项调用一个、全部调用一次 | 各 1 | 复用 AST，每批重新创建并持有 8,192 个三形参函数。创建和首次调用一起计时 |
 | [`json`](../vibe-js-core/src/jvmBenchmark/kotlin/StandardLibraryBenchmark.kt) | 小对象、10,000 个数字的数组、2,000 个五字段对象的数组、小对象带 `reviver` | 12、2、1、1 | 复用脚本 AST。每次基准调用解析小对象 100 次或大数组 1 次。大文本在计时外生成，回调累计 `context.source` 长度 |
@@ -434,6 +485,19 @@ foreach ($suite in 'async', 'objects', 'lifecycle', 'parsing') {
 ```
 
 也可在一条命令中使用 `--suites async objects lifecycle parsing`，同一组只传一次。这样每组配对会依次运行四类基准，只生成一份报告。如果其中一项在允许的重试后仍失败，整份计划无效，不能从中挑选部分进程补到另一轮。
+
+复测[普通对象属性表](performance/2026-12-31-lazy-own-properties.md#复现与核对)时使用 `35fae11` 的工具和基准。以下命令复现 `ownprops` 基线和两组同参数对照。两次 JSON 复测各自从 A/A 开始。`--iterations` 不改变 `ownprops` 每次创建的实例数。
+
+```powershell
+python -B tools/android_benchmark/build_dex.py 71cd4d3 9b052ca --iterations 20000
+$dex = Read-Host '输入构建目录'
+$target = Read-Host '输入已信任的 SSH 目标 user@host'
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites ownprops --warmup 24 --samples 12 --cycles 1
+python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites members --warmup 30 --samples 16 --cycles 1
+1..2 | ForEach-Object {
+    python -B tools/android_benchmark/run.py $dex $target --cpu 7 --suites json --warmup 50 --samples 20 --cycles 1
+}
+```
 
 复测 [JSON 序列化](performance/2026-12-30-json-stringify.md#复现与核对)时使用 `45a5e2f` 的工具和基准。以下命令复现预热 32 批的基线。`stringify` 组的输入与每批调用数固定，不随 `--iterations` 变化。
 
@@ -640,6 +704,7 @@ python -B tools/android_benchmark/report.py $run
 
 | 日期 | 平台 | 范围 |
 |---|---|---|
+| [2026-12-31](performance/2026-12-31-lazy-own-properties.md) | 小米 9 SE，ARM64 ART | 普通自有属性表按需创建，核对 9 种负载的持有堆差、批量创建、属性读写、混合脚本和 JSON 解析 |
 | [2026-12-30](performance/2026-12-30-json-stringify.md) | 小米 9 SE，ARM64 ART | `JSON.stringify` 共用输出缓冲区，对照小对象、宽对象、长数组与深层嵌套的耗时、分配、GC 和调用期间的已用堆增量 |
 | [2026-12-26](performance/2026-12-26-json-parse.md) | 小米 9 SE，ARM64 ART | `JSON.parse` 按需记录字面量原文，对照普通解析与回调路径，核对累计分配、GC 和释放解析器前后的堆差 |
 | [2026-12-26](performance/2026-12-26-lazy-parameter-slots.md) | 小米 9 SE，ARM64 ART | 简单函数首次绑定时创建形参名称表，核对持有堆差、首次调用 P95、高频调用、混合脚本与 GC |
