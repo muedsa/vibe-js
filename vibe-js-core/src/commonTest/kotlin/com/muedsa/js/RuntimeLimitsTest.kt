@@ -5,6 +5,7 @@ import com.muedsa.js.runtime.EngineLimits
 import com.muedsa.js.runtime.PromiseSupport
 import com.muedsa.js.runtime.exception.ExecutionLimitException
 import com.muedsa.js.runtime.exception.JSException
+import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSError
 import com.muedsa.js.runtime.value.JSNativeFunction
 import com.muedsa.js.runtime.value.JSNumber
@@ -12,6 +13,7 @@ import com.muedsa.js.runtime.value.JSObject
 import com.muedsa.js.runtime.value.JSPromise
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
+import com.muedsa.js.runtime.value.JSValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -140,6 +142,31 @@ class RuntimeLimitsTest {
         assertFailsWith<IllegalArgumentException> { EngineLimits(maxCallDepth = -1) }
         assertEquals(null, EngineLimits().maxSteps)
         assertEquals(16_384, EngineLimits().maxCallDepth)
+    }
+
+    @Test
+    fun `数组字面量和调用展开均对每次取值及结束检查精确计步`() = runTest {
+        suspend fun checkBudget(@Language("JavaScript") source: String, steps: Long, verify: (JSValue) -> Unit) {
+            val exact = Engine(limits = EngineLimits(maxSteps = steps))
+            val short = Engine(limits = EngineLimits(maxSteps = steps - 1))
+            try {
+                for (engine in listOf(exact, short)) {
+                    engine.run("const items = [1, 2, 3];")
+                }
+                verify(exact.run(source))
+                assertEquals(steps - 1, assertFailsWith<ExecutionLimitException> { short.run(source) }.maxSteps)
+                assertEquals(42.0, assertIs<JSNumber>(short.run("42")).value)
+            } finally {
+                exact.close()
+                short.close()
+            }
+        }
+
+        // 语句、数组表达式、源标识符和取得迭代器各一步。三项加结束时的四轮各计循环和 next 两步。
+        checkBudget("[...items]", 12L) { assertEquals(3, assertIs<JSArray>(it).length) }
+        // 调用表达式替代数组表达式，另计 Math 接收者、前置实参和原生调用。
+        checkBudget("Math.max(0, ...items)", 15L) { assertEquals(3.0, assertIs<JSNumber>(it).value) }
+        checkBudget("Math.max(...items)", 14L) { assertEquals(3.0, assertIs<JSNumber>(it).value) }
     }
 
     @Test
