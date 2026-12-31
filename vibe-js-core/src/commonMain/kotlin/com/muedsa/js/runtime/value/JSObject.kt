@@ -81,8 +81,11 @@ open class JSObject(
         return this
     }
 
-    /** 自有属性表（按插入顺序）。 */
-    private val ownProperties: MutableMap<PropertyKey, PropertyDescriptor> = LinkedHashMap()
+    // 空对象和只含索引的数组无需普通属性表。首次写入时再建表，删除后保留供后续写入复用。
+    private var ownProperties: MutableMap<PropertyKey, PropertyDescriptor>? = null
+
+    private fun propertiesForWrite(): MutableMap<PropertyKey, PropertyDescriptor> =
+        ownProperties ?: LinkedHashMap<PropertyKey, PropertyDescriptor>().also { ownProperties = it }
 
     /** 自有数据描述符能否直接用于读写；特殊对象子类覆盖为 false。 */
     internal open val cachesOwnDataProperties: Boolean get() = true
@@ -145,10 +148,10 @@ open class JSObject(
     override fun toPrimitiveString(): String = "[object Object]"
 
     /** 获取自有属性描述符，不存在返回 null。 */
-    open fun getOwnProperty(key: PropertyKey): PropertyDescriptor? = ownProperties[key]
+    open fun getOwnProperty(key: PropertyKey): PropertyDescriptor? = ownProperties?.get(key)
 
     /** 是否拥有指定自有属性（不查原型链）。 */
-    open fun hasOwnProperty(key: PropertyKey): Boolean = ownProperties.containsKey(key)
+    open fun hasOwnProperty(key: PropertyKey): Boolean = ownProperties?.containsKey(key) ?: false
 
     /**
      * 获取全部自有属性键。
@@ -156,10 +159,11 @@ open class JSObject(
      * 顺序遵循规范：数组索引升序，然后是其他字符串（插入顺序），最后是 Symbol。
      */
     open fun ownPropertyKeys(): List<PropertyKey> {
+        val properties = ownProperties ?: return emptyList()
         val indexKeys = ArrayList<Pair<Long, PropertyKey>>()
         val stringKeys = ArrayList<PropertyKey>()
         val symbolKeys = ArrayList<PropertyKey>()
-        for (key in ownProperties.keys) {
+        for (key in properties.keys) {
             if (key is PropertyKey.Str) {
                 val index = canonicalArrayIndex(key.value)
                 if (index != null) indexKeys.add(index to key) else stringKeys.add(key)
@@ -168,7 +172,7 @@ open class JSObject(
             }
         }
         indexKeys.sortBy { it.first }
-        val result = ArrayList<PropertyKey>(ownProperties.size)
+        val result = ArrayList<PropertyKey>(properties.size)
         for ((_, key) in indexKeys) result.add(key)
         result.addAll(stringKeys)
         result.addAll(symbolKeys)
@@ -188,8 +192,10 @@ open class JSObject(
     }
 
     /** 获取可枚举的自有属性键（可选定只取数据属性）。 */
-    fun enumerableOwnPropertyKeys(): List<PropertyKey> =
-        ownProperties.entries.filter { it.value.enumerable }.map { it.key }
+    fun enumerableOwnPropertyKeys(): List<PropertyKey> {
+        val properties = ownProperties ?: return emptyList()
+        return properties.entries.filter { it.value.enumerable }.map { it.key }
+    }
 
     /**
      * 定义/覆盖自有属性。
@@ -199,9 +205,9 @@ open class JSObject(
      * ValidateAndApplyPropertyDescriptor 的不变量校验后再调用本方法。
      */
     open fun defineOwnProperty(key: PropertyKey, descriptor: PropertyDescriptor): Boolean {
-        val existing = ownProperties[key]
+        val existing = ownProperties?.get(key)
         if (existing == null && !extensible) return false
-        ownProperties[key] = descriptor
+        propertiesForWrite()[key] = descriptor
         if (existing != null && existing !== descriptor) onOwnPropertyRemoved(key)
         return true
     }
@@ -215,16 +221,17 @@ open class JSObject(
      * @return 删除成功或属性不存在返回 true；不可配置属性返回 false
      */
     open fun deleteOwnProperty(key: PropertyKey): Boolean {
-        val descriptor = ownProperties[key] ?: return true
+        val properties = ownProperties ?: return true
+        val descriptor = properties[key] ?: return true
         if (!descriptor.configurable) return false
-        ownProperties.remove(key)
+        properties.remove(key)
         onOwnPropertyRemoved(key)
         return true
     }
 
     /** 内部使用：无视属性标志移除自有属性（用于创建后修正内建语义）。 */
     fun removeOwnPropertyIgnoringAttributes(key: PropertyKey) {
-        if (ownProperties.remove(key) != null) onOwnPropertyRemoved(key)
+        if (ownProperties?.remove(key) != null) onOwnPropertyRemoved(key)
     }
 
     /** 便捷方法：定义数据属性。 */
@@ -252,17 +259,17 @@ open class JSObject(
 
     /** 读取自有数据属性的值；属性不存在或为访问器时返回 null。 */
     fun getOwnDataValue(key: PropertyKey): JSValue? {
-        val descriptor = ownProperties[key] ?: return null
+        val descriptor = ownProperties?.get(key) ?: return null
         return if (descriptor.isData) descriptor.value else null
     }
 
     /** 设置自有数据属性的值；不存在时创建可写/可枚举/可配置的数据属性。 */
     fun setOwnDataValue(key: PropertyKey, value: JSValue) {
-        val descriptor = ownProperties[key]
+        val descriptor = ownProperties?.get(key)
         if (descriptor != null && descriptor.isData) {
             descriptor.value = value
         } else if (descriptor == null) {
-            ownProperties[key] = PropertyDescriptor.data(value)
+            propertiesForWrite()[key] = PropertyDescriptor.data(value)
         }
     }
 
