@@ -5181,7 +5181,7 @@ class Interpreter(
         for (element in expression.elements) {
             when (element) {
                 null -> elements.add(null)
-                is SpreadElement -> elements.addAll(iterateValues(evaluate(element.argument)))
+                is SpreadElement -> appendIteratorValues(evaluate(element.argument), elements)
                 else -> elements.add(evaluate(element))
             }
         }
@@ -6557,11 +6557,15 @@ class Interpreter(
         if (expressions.isEmpty()) emptyList() else evaluateNonEmptyArguments(expressions)
 
     private suspend fun evaluateNonEmptyArguments(expressions: List<Expression>): List<JSValue> {
-        // 常见 1/2 参数调用避免 ArrayList 分配；展开参数仍走通用收集路径。
+        // 仅有一个展开项时，迭代结果本身就是完整的实参列表。
         when (expressions.size) {
             1 -> {
                 val expression = expressions[0]
-                if (expression !is SpreadElement) return listOf(evaluate(expression))
+                return if (expression is SpreadElement) {
+                    iterateValues(evaluate(expression.argument))
+                } else {
+                    listOf(evaluate(expression))
+                }
             }
 
             2 -> {
@@ -6575,7 +6579,7 @@ class Interpreter(
         val values = ArrayList<JSValue>(expressions.size)
         for (expression in expressions) {
             if (expression is SpreadElement) {
-                values.addAll(iterateValues(evaluate(expression.argument)))
+                appendIteratorValues(evaluate(expression.argument), values)
             } else {
                 values.add(evaluate(expression))
             }
@@ -7103,11 +7107,6 @@ class Interpreter(
         else -> null
     }
 
-    /**
-     * 把可迭代值展开为列表（数组、字符串、类数组对象）。
-     *
-     * Map/Set 与自定义迭代器在后续批次接入。
-     */
     /** 迭代器记录：[[Iterator]] 与 [[NextMethod]]。 */
     private class IteratorRecord(
         val iterator: JSObject,
@@ -7641,23 +7640,26 @@ class Interpreter(
         }
     }
 
-    /** 按迭代器协议收集全部值（abrupt 时关闭迭代器并保留原异常）。 */
-    suspend fun iterateValues(value: JSValue): List<JSValue> {
+    /** 需要独立列表的调用方与展开语法共用同一套消费和关闭规则。 */
+    suspend fun iterateValues(value: JSValue): List<JSValue> =
+        appendIteratorValues(value, ArrayList<JSValue>())
+
+    // 数组字面量用 Kotlin null 表示空位，迭代器只追加 JS 值。取值失败时目标列表尚未对外可见。
+    private suspend fun <L : MutableList<in JSValue>> appendIteratorValues(value: JSValue, target: L): L {
         val record = getIterator(value)
-        val results = ArrayList<JSValue>()
         try {
             while (true) {
-                checkExecution()
+                checkExecutionInline()
                 val next = iteratorNext(record) ?: break
-                // List 采用 Int 索引；到达容器表示上限时必须明确失败，不能返回部分结果。
-                if (results.size == Int.MAX_VALUE) rangeError("Too many iterator values")
-                results.add(next)
+                // 已有的普通元素和先前的展开项也占用目标列表的容量。
+                if (target.size == Int.MAX_VALUE) rangeError("Too many iterator values")
+                target.add(next)
             }
         } catch (error: JSException) {
             iteratorClose(record, throwCompletion = true)
             throw error
         }
-        return results
+        return target
     }
 
     private fun isLogicalAssignment(operator: String): Boolean =
