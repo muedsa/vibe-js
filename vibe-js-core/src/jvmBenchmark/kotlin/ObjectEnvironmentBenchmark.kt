@@ -40,6 +40,7 @@ open class ObjectEnvironmentBenchmark {
     private lateinit var unusedFunctions: Program
     private lateinit var fewFunctions: Program
     private lateinit var allFunctions: Program
+    private lateinit var ownPropertyCases: Map<String, Program>
 
     @Setup
     open fun setUp() {
@@ -109,6 +110,70 @@ open class ObjectEnvironmentBenchmark {
         """.trimIndent()
         return engine.parse(source)
     }
+
+    // 独立准备这一组，原有对象、成员读写和函数组不创建额外输入。
+    internal fun prepareOwnProperties() {
+        runBlocking {
+            engine.run(
+                """
+                const rowsJSON = "[" + "[1,2],".repeat(9999) + "[1,2]]";
+                """.trimIndent(),
+            )
+        }
+
+        fun batch(
+            @Language("JavaScript") initial: String,
+            @Language("JavaScript") checksum: String,
+            firstWrite: Boolean = false,
+        ): Program {
+            // 同一批中的对象同时存活到校验，首次赋值组与字面量组写入相同的值。
+            @Language("JavaScript")
+            val source = $$"""
+                (function () {
+                  const items = [];
+                  for (var i = 0; i < 10000; i++) {
+                    var item = $${initial};
+                    $${if (firstWrite) "item.x = i;" else ""}
+                    items[i] = item;
+                  }
+                  if (items[0] === items[5000] || items[5000] === items[9999]) {
+                    return -1;
+                  }
+                  return items.length + ($${checksum});
+                })();
+            """.trimIndent()
+            return engine.parse(source)
+        }
+
+        @Language("JavaScript")
+        val oneKey = "items[0].x + 3 * items[5000].x + 5 * items[9999].x"
+        ownPropertyCases = mapOf(
+            "emptyObjects" to batch(
+                "{}",
+                "Reflect.ownKeys(items[0]).length + Reflect.ownKeys(items[5000]).length + Reflect.ownKeys(items[9999]).length",
+            ),
+            "firstPropertyWrite" to batch("{}", oneKey, firstWrite = true),
+            "onePropertyObjects" to batch("{ x: i }", oneKey),
+            "fourPropertyObjects" to batch(
+                "{ a: i, b: i + 1, c: i + 2, d: i + 3 }",
+                "items[0].a + 3 * items[5000].b + items[5000].c + 5 * items[9999].d",
+            ),
+            "denseArrayObjects" to batch("[i, i + 1]", "items[0][1] + 3 * items[5000][0] + 5 * items[9999][1]"),
+            "parseArrayRows" to engine.parse(
+                """
+                (function () {
+                  const rows = JSON.parse(rowsJSON);
+                  if (rows[0] === rows[5000] || rows[5000] === rows[9999]) {
+                    return -1;
+                  }
+                  return rows.length + rows[0][0] + 3 * rows[5000][1] + 5 * rows[9999].length;
+                })();
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    internal fun ownProperties(name: String): JSValue = runBlocking { engine.run(ownPropertyCases.getValue(name)) }
 
     @TearDown
     open fun tearDown() = runBlocking { engine.close() }

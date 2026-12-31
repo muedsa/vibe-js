@@ -62,6 +62,22 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少"):
             list(schedule(spec, 1, ["json"]))
 
+    def test_own_properties_have_fixed_batches_and_preserve_object_suites(self):
+        spec = manifest(2)
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["objects", "ownprops", "members"]))
+            self.assertEqual(len(plan), 72)
+            jobs = ["ownprops", "emptyObjects:2:10000", "firstPropertyWrite:2:74995",
+                    "onePropertyObjects:2:74995", "fourPropertyObjects:1:80015",
+                    "denseArrayObjects:2:75001", "parseArrayRows:2:10017"]
+            self.assertEqual([s.split()[4:] for s in plan if " ownprops " in s], [jobs] * 24)
+            self.assertEqual(list(schedule(spec, 1, ["objects", "members"])),
+                             [s for s in plan if " ownprops " not in s])
+        del spec["harnesses"]["ownprops"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["ownprops"]))
+
     def test_function_creation_is_independent_of_call_loops(self):
         spec = manifest(2)
         for n in (10000, 20000, 50000, 100000):
@@ -414,6 +430,17 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("循环 20000 次", result)
         self.assertIn("小对象解析 100 次 | 36 | 12 | 2.0000", result)
         (self.folder / "raw.log").write_text(self.log.replace(",2900,1", ",500,1", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_own_property_report_checks_each_batch_and_separates_heap_measurements(self):
+        self.prepare_log(versions=2, suites=["ownprops"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("10,000 个对象或数组", result)
+        self.assertIn("持有堆差", result)
+        self.assertNotIn("循环 20000 次", result)
+        (self.folder / "raw.log").write_text(self.log.replace(",74995,2", ",10000,2", 1), "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 

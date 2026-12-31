@@ -33,6 +33,7 @@ SOURCES = {
     "operands": "AsyncBenchmark.kt",
     "resolve": "PromiseResolveBenchmark.kt",
     "objects": "ObjectEnvironmentBenchmark.kt",
+    "ownprops": "ObjectEnvironmentBenchmark.kt",
     "members": "ObjectEnvironmentBenchmark.kt",
     "closures": "ObjectEnvironmentBenchmark.kt",
     "functions": "ObjectEnvironmentBenchmark.kt",
@@ -143,6 +144,13 @@ def cases(n):
         "propertyGet": Case("objects", "属性读取", 8, 1000),
         "propertySet": Case("objects", "属性写入", 8, 999),
         "closureLookup": Case("objects", "闭包变量查找", 4, 10000),
+        # 每次持有一万个实例，抽查首、中、尾三个位置；首次写入与单属性字面量的结果相同。
+        "emptyObjects": Case("ownprops", "空对象", 2, 10000),
+        "firstPropertyWrite": Case("ownprops", "空对象首次写入", 2, 10000 + 3 * 5000 + 5 * 9999),
+        "onePropertyObjects": Case("ownprops", "单属性对象", 2, 10000 + 3 * 5000 + 5 * 9999),
+        "fourPropertyObjects": Case("ownprops", "四属性对象", 1, 10000 + 3 * 5001 + 5002 + 5 * 10002),
+        "denseArrayObjects": Case("ownprops", "双元素密集数组", 2, 10000 + 1 + 3 * 5000 + 5 * 10000),
+        "parseArrayRows": Case("ownprops", "JSON 解析双元素数组", 2, 10000 + 1 + 3 * 2 + 5 * 2),
         # 独立放大属性读写批次，保留 objects 原有的调用数和顺序。
         "propertyGetBatch": Case("members", "固定对象读取", 40, 1000),
         "propertySetBatch": Case("members", "固定对象写入", 40, 999),
