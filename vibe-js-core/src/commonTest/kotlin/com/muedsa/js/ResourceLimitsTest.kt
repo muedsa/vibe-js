@@ -17,6 +17,7 @@ import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
 import com.muedsa.js.runtime.value.JSValue
 import kotlinx.coroutines.test.runTest
+import org.intellij.lang.annotations.Language
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -497,6 +498,27 @@ class ResourceLimitsTest {
             assertEquals(2L, error.actualValue)
             // 每次 run 重置计数，失败后仍可继续执行。
             engine.run("({})")
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `空对象首次写入删除再添加只在创建对象时消耗一次对象预算`() = runTest {
+        val engine = Engine(limits = EngineLimits(maxObjectCount = 1))
+        try {
+            @Language("JavaScript")
+            val source = """
+                const obj = {};
+                obj.x = 1;
+                delete obj.x;
+                obj.y = 2;
+                obj.y;
+            """.trimIndent()
+            assertEquals(2.0, assertIs<JSNumber>(engine.run(source)).value)
+            val error = assertFailsWith<ResourceLimitException> { engine.run("({}, [])") }
+            assertEquals(ResourceLimitKind.OBJECT_COUNT, error.kind)
+            assertEquals(2L, error.actualValue)
         } finally {
             engine.close()
         }
