@@ -22,6 +22,10 @@ internal class ArtSuite(suite: String) : AutoCloseable {
     private val bench = when (suite) {
         "compute", "numeric", "identifiers", "globals", "calls", "callforms", "expressions" ->
             ComputeBenchmark().apply { setUp() }
+        "spread" -> ComputeBenchmark().apply {
+            setUp()
+            prepareSpread()
+        }
         "typedarray" -> TypedArraySetBenchmark().apply { setUp() }
         "loops" -> ForLetBenchmark().apply { setUp() }
         "buffers" -> ArrayBufferBenchmark().apply { setUp() }
@@ -101,6 +105,8 @@ internal class ArtSuite(suite: String) : AutoCloseable {
                 "localAddCallLoop" -> record { bench.localAddCallLoop() }
                 "methodCallLoop" -> record { bench.methodCallLoop() }
                 "spreadCallLoop" -> record { bench.spreadCallLoop() }
+                "directSum3", "multipleSpreadCall", "multipleSpreadArray", "longSpreadCall", "longSpreadArray",
+                "customSpreadCall", "customSpreadArray" -> record { bench.spread(name) }
                 "capturedCallLoop" -> record { bench.capturedCallLoop() }
                 "recursionFib" -> record { bench.recursionFib() }
                 "uint8ReadLoop" -> record { bench.uint8ReadLoop() }

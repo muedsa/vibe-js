@@ -108,10 +108,14 @@ def summary(folder):
     suites = config.get("suites", ["compute"])
     jobs = select(config["manifest"], suites)
     iterations = config["manifest"]["iterations"]
-    scaled = "、".join(s for s in suites if SOURCES[s] == SOURCES["compute"] and s != "callforms")
+    scaled = "、".join(s for s in suites if SOURCES[s] == SOURCES["compute"] and s not in ("callforms", "spread"))
     compute = f"{scaled} 组每次调用循环 {iterations} 次。" if scaled else ""
     if "callforms" in suites:
         compute += f"callforms 组每次调用执行一次 fib(20) 或循环 {iterations} 次。"
+    if "spread" in suites:
+        compute += (f"spread 组直接调用三参求和循环 {iterations} 次。多段展开循环 4,096 次，"
+                    "长数组每次展开 4,096 项一次，自定义迭代器循环 1,024 次。"
+                    "后三类各测实参和数组字面量，三项输入按位置加权，长数组分别核对最大值与长度及首中尾加权和。")
     if "json" in suites:
         compute += ("json 组复用预解析脚本，输入在计时前准备。小对象每次调用解析 100 次，"
                     "带 reviver 时另校验 context.source 总长度。两种大数组每次调用解析一次，"

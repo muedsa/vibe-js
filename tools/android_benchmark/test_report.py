@@ -21,6 +21,26 @@ def manifest(versions=1):
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_spread_checks_order_and_only_scales_the_direct_call_control(self):
+        spec = manifest(2)
+        values = list(range(4096))
+        digits = sum(x * weight for x, weight in zip([1, 2, 3], [100, 10, 1]))
+        checksum = len(values) + values[0] + 3 * values[len(values) // 2] + 5 * values[-1]
+        for n in (10000, 20000, 50000, 100000):
+            spec["iterations"] = n
+            plan = list(schedule(spec, 1, ["callforms", "spread"]))
+            self.assertEqual([s for s in plan if " callforms " in s], list(schedule(spec, 1, ["callforms"])))
+            jobs = [
+                "spread", f"directSum3:{2 if n == 10000 else 1}:{6 * n}",
+                f"multipleSpreadCall:1:{digits * 4096}", f"multipleSpreadArray:1:{digits * 4096}",
+                f"longSpreadCall:2:{max(values)}", f"longSpreadArray:2:{checksum}",
+                f"customSpreadCall:1:{digits * 1024}", f"customSpreadArray:1:{digits * 1024}",
+            ]
+            self.assertEqual([line.split()[4:] for line in plan if " spread " in line], [jobs] * 24)
+        del spec["harnesses"]["spread"]
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            list(schedule(spec, 1, ["spread"]))
+
     def test_stringify_outputs_match_independent_json_encoder_at_all_scales(self):
         # 独立生成各场景的序列化长度，防止把缩进与紧凑输出混用。
         small = {"a": [1, 2, 3, 4, 5], "b": {"c": "d", "e": [True, False, None]}, "f": "g"}
@@ -392,6 +412,19 @@ class ReportTest(unittest.TestCase):
             self.assertIn(info["sha256"], result)
         self.assertIn("d3-dsv · 源码无缓存 | 36 | 3 | 2.0000", result)
         (self.folder / "raw.log").write_text(self.log.replace(",111444,3", ",111443,3", 1), "utf-8")
+        with self.assertRaisesRegex(ValueError, "结果或计数异常"):
+            report.parse(self.folder, self.config)
+
+    def test_spread_report_rejects_wrong_order_and_distinguishes_fixed_loops(self):
+        self.prepare_log(versions=2, suites=["spread"])
+        report.summary(self.folder)
+        result = (self.folder / "report.md").read_text("utf-8")
+        self.assertIn("直接调用三参求和循环 20000 次", result)
+        self.assertIn("多段展开循环 4,096 次", result)
+        self.assertNotIn("spread 组每次调用循环", result)
+        self.assertIn("长数组 · 调用实参 | 36 | 2 | 2.0000", result)
+        self.log = self.log.replace(f",{123 * 1024},1", f",{321 * 1024},1", 1)
+        (self.folder / "raw.log").write_text(self.log, "utf-8")
         with self.assertRaisesRegex(ValueError, "结果或计数异常"):
             report.parse(self.folder, self.config)
 

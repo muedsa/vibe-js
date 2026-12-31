@@ -85,6 +85,7 @@ open class ComputeBenchmark {
     private lateinit var localExtraArgsCall: Program
     private lateinit var localAddCall: Program
     private lateinit var spreadCall: Program
+    private lateinit var spreadCases: Map<String, Program>
     private lateinit var methodCall: Program
     private lateinit var closureCreate: Program
     private lateinit var capturedCall: Program
@@ -474,6 +475,70 @@ open class ComputeBenchmark {
         )
         recursion = engine.parse("benchFib($FIB_ARGUMENT);")
     }
+
+    // 只为独立的展开组准备额外输入，不改变原有 callforms 和 calls 的全局环境。
+    internal fun prepareSpread() {
+        runBlocking {
+            engine.run(
+                """
+                var benchLeft = [1];
+                var benchRight = [3];
+                var benchLong = benchArray.slice(0, 4096);
+                var benchIterable = {
+                  [Symbol.iterator]() {
+                    let index = 0;
+                    return {
+                      next() {
+                        if (index === 3) {
+                          return { done: true };
+                        }
+                        return { value: ++index, done: false };
+                      }
+                    };
+                  }
+                };
+                function benchDigits(a, b, c) {
+                  return 100 * a + 10 * b + c;
+                }
+                function benchReadDigits(values) {
+                  return 100 * values[0] + 10 * values[1] + values[2];
+                }
+                """.trimIndent(),
+            )
+        }
+
+        fun loop(count: Int, @Language("JavaScript") expression: String): Program {
+            @Language("JavaScript")
+            val source = """
+                var sum = 0;
+                for (var index = 0; index < $count; index++) {
+                  sum = sum + $expression;
+                }
+                sum;
+            """.trimIndent()
+            return engine.parse(source)
+        }
+
+        spreadCases = mapOf(
+            // 与 callforms 中的 spreadCallLoop 共用被调函数和循环结构。
+            "directSum3" to loop(ITERATIONS, "benchSum3(1, 2, 3)"),
+            "multipleSpreadCall" to loop(4096, "benchDigits(...benchLeft, 2, ...benchRight)"),
+            "multipleSpreadArray" to loop(4096, "benchReadDigits([...benchLeft, 2, ...benchRight])"),
+            "longSpreadCall" to engine.parse("Math.max(...benchLong);"),
+            "longSpreadArray" to engine.parse(
+                """
+                (function () {
+                  const values = [...benchLong];
+                  return values.length + values[0] + 3 * values[2048] + 5 * values[4095];
+                })();
+                """.trimIndent(),
+            ),
+            "customSpreadCall" to loop(1024, "benchDigits(...benchIterable)"),
+            "customSpreadArray" to loop(1024, "benchReadDigits([...benchIterable])"),
+        )
+    }
+
+    internal fun spread(name: String): Double = run(spreadCases.getValue(name))
 
     private fun expressionSum(@Language("JavaScript") operand: String, offset: Int): Program {
         @Language("JavaScript")
